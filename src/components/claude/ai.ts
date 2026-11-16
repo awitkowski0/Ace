@@ -13,6 +13,7 @@ import { setSpawnHook } from "../terminal/spawnHook";
 import { bumpTerm, getPane, getTab, paneVisible, renameTab, tabDecor, tabOf, termStore, type Tab } from "../terminal/sessions";
 import { leaves } from "../terminal/splitTree";
 import { claudeStore, refreshHost } from "./api";
+import { installActivity, reportPanes, setActivityGoto } from "./activity";
 
 // ------------------------------------------------------------------------------------------------ settings
 export interface AiSettings {
@@ -112,7 +113,13 @@ export interface LogEntry { t: number; key: string; kind: string; source: string
 export const aiLog: LogEntry[] = [];
 const log = (e: Omit<LogEntry, "t">) => { aiLog.push({ t: Date.now(), ...e }); if (aiLog.length > 300) aiLog.splice(0, aiLog.length - 300); };
 
-const emitChange = () => { aiStore.set((s) => ({ version: s.version + 1 })); bumpTerm(); renderBadges(); };
+const emitChange = () => { aiStore.set((s) => ({ version: s.version + 1 })); bumpTerm(); renderBadges(); syncPanes(); };
+/** Tell Rust which sessions have a terminal in this window (cross-window "Go to Terminal", "terminal" badges everywhere). */
+function syncPanes() {
+  const keys: string[] = [];
+  for (const ps of paneSessions.values()) if (ps.sessionId && getPane(ps.paneId) && tabOf(ps.paneId)) keys.push(skey(ps.host, ps.sessionId));
+  reportPanes(keys);
+}
 
 export const attnList = () => Object.values(aiStore.get().attn);
 export const attnFor = (host: string, sessionId: string) => aiStore.get().attn[skey(host, sessionId)];
@@ -366,7 +373,14 @@ export function installAi() {
     reconcile();
     if (aiSettings.get().jumpOnActivate) void invoke<boolean>("claude_note_claim").catch(() => false);
   });
-  termStore.subscribe(() => { pruneDead(); reconcile(); });
+  termStore.subscribe(() => { pruneDead(); reconcile(); syncPanes(); });
+  // another window asked this one to show the pane of a session (ai_goto focused us already)
+  setActivityGoto((key) => {
+    for (const ps of paneSessions.values()) {
+      if (ps.sessionId && skey(ps.host, ps.sessionId) === key && getPane(ps.paneId)) return gotoImpl({ host: ps.host, sessionId: ps.sessionId, paneId: ps.paneId, cwd: ps.cwd });
+    }
+  });
+  installActivity();
   layoutStore.subscribe(reconcile);
   projectStore.subscribe(syncFallback);
   aiSettings.subscribe(syncFallback);

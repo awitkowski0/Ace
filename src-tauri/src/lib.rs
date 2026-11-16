@@ -2,6 +2,7 @@ mod appenv;
 mod automation;
 mod claude;
 mod claude_hooks;
+mod claude_activity;
 mod daemons;
 mod dap;
 mod files;
@@ -188,6 +189,12 @@ pub fn run() {
             claude_hooks::claude_unfollow,
             claude_hooks::claude_note_shown,
             claude_hooks::claude_note_claim,
+            claude_activity::ai_activity_start,
+            claude_activity::ai_activity_stop,
+            claude_activity::ai_activity_get,
+            claude_activity::ai_panes_set,
+            claude_activity::ai_pane_owners,
+            claude_activity::ai_goto,
             // == remote ==
             remote::ssh::remote_hosts,
             remote::extras::remote_list_dir,

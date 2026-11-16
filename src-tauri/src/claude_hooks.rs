@@ -233,6 +233,7 @@ fn handle_hook_line(app: &AppHandle, label: &str, host: &str, line: &str) {
         ntype: s(&v, "notification_type"),
         last: first_line(&s(&v, "last_assistant_message")),
     };
+    crate::claude_activity::on_hook(app, host, &ev.event, &ev.session_id, &ev.transcript, &ev.ntype, &ev.message);
     crate::windows::emit_window(app, label, "claude://hook", ev);
 }
 

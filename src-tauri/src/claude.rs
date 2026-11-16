@@ -568,6 +568,7 @@ pub(crate) fn ensure_watcher(app: &tauri::AppHandle) -> Result<(), String> {
                 crate::windows::emit_windows(&app, labels.iter(), "claude://changed", ());
             }
             crate::claude_hooks::on_paths(&app, &paths);
+            crate::claude_activity::on_paths(&app, &paths);
         }
     });
     let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -586,7 +587,7 @@ pub(crate) fn ensure_watcher(app: &tauri::AppHandle) -> Result<(), String> {
 /// Drop the shared watcher when neither the panel nor the notification fallback of any window needs it
 /// (dropping it closes the channel and ends the debounce thread).
 pub(crate) fn maybe_drop_watcher() {
-    if watchers().lock().unwrap().is_empty() && !crate::claude_hooks::fallback_active() {
+    if watchers().lock().unwrap().is_empty() && !crate::claude_hooks::fallback_active() && !crate::claude_activity::active() {
         *watcher().lock().unwrap() = None;
     }
 }
@@ -607,6 +608,7 @@ pub fn claude_unwatch(window: tauri::WebviewWindow) {
 pub fn release_window(label: &str) {
     watchers().lock().unwrap().remove(label);
     crate::claude_hooks::release_window(label);
+    crate::claude_activity::release_window(label);
     maybe_drop_watcher();
 }
 

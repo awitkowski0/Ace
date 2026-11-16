@@ -1,4 +1,5 @@
-import { registerToolWindow, type ToolWindowProps } from "../../toolwindows/registry";
+import { registerStatusWidget, registerToolWindow, type ToolWindowProps } from "../../toolwindows/registry";
+import { AiStatusWidget } from "./StatusWidget";
 import { registerAction } from "../../actions/registry";
 import { selectGroupTab } from "../shell/toolGroups";
 import { SparkIcon } from "../shell/icons";
@@ -51,6 +52,9 @@ function AiHeaderActions(_: ToolWindowProps) {
 }
 
 installAi();
+
+// "AI: 2 working · 1 waiting" for every Claude session on this machine (claude_activity.rs), opens AI Sessions on click
+registerStatusWidget({ id: "ai-activity", side: "right", order: 2, component: AiStatusWidget });
 
 registerAction({
   id: "Claude.FlipFilesAI",

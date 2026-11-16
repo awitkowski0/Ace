@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { onWindowActive, windowActive } from "../../lib/activity";
 import { invoke, basename } from "../../lib/ipc";
-import { useStore } from "../../lib/store";
+import { useStore, useStoreSel } from "../../lib/store";
 import type { ToolWindowProps } from "../../toolwindows/registry";
 import { ChevronDown, ChevronRight, SparkIcon } from "../shell/icons";
 import { showContextMenu } from "../shell/contextMenu";
@@ -10,6 +10,8 @@ import { openFile } from "../../editor/store";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { claudeApi, claudeStore, launch, openSessionProject, refreshHost, relTime, runningIds, unknownRunning, type SessionInfo } from "./api";
 import { aiStore, attnFor, isOptedIn, paneForSession, toggleOptIn, clearAttn, skey } from "./ai";
+import { activitySel, activityStore, isLive, liveState, paneOwners, toolLine, useActivity } from "./activity";
+import { ActivityView, StatusPill, goToTerminal, sessionFromActivity } from "./ActivityView";
 import "./claude.css";
 import { fileManagerName } from "../../lib/platform";
 
@@ -29,11 +31,26 @@ interface Group {
   items: SessionInfo[];
 }
 
+let consumedReq = 0;
+
 export function ClaudePanel({ root }: ToolWindowProps) {
   const [host, setHost] = useState(readHost);
   const [hosts, setHosts] = useState<string[]>([]);
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<string | null>(null);
+  /** session shown in the activity pane (single click opens it; arrow keys move it along) */
+  const [detail, setDetail] = useState<string | null>(null);
+  // selection requested from elsewhere (worktree AI badge, status bar widget)
+  const req = useStore(activitySel);
+  useEffect(() => {
+    if (!req.key || req.nonce === consumedReq) return; // a request is applied once (not again when the view remounts)
+    consumedReq = req.nonce;
+    setSel(req.key);
+    setDetail(req.key);
+    setQ("");
+  }, [req.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
+  // live (working / waiting) sessions, as a stable string so only real changes re-render the panel
+  const liveKeys = useStoreSel(activityStore, (st) => Object.values(st.map).filter((a) => isLive(liveState(a))).sort((x, y) => (liveState(x) === "waiting" ? 0 : 1) - (liveState(y) === "waiting" ? 0 : 1) || y.updatedMs - x.updatedMs).map((a) => a.key).join("\n"));
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [, tick] = useState(0);
   const { hosts: data } = useStore(claudeStore);
@@ -98,14 +115,39 @@ export function ClaudePanel({ root }: ToolWindowProps) {
         g.items.push(s);
       }
     }
+    const live = new Set(liveKeys.split("\n"));
+    for (const g of map.values()) g.items.sort((a, b) => (live.has(`${a.host}:${a.id}`) ? 0 : 1) - (live.has(`${b.host}:${b.id}`) ? 0 : 1) || b.modified - a.modified);
     const cur = `${root.host}:${root.path}`;
     return [...map.values()].sort((a, b) => (a.key === cur ? -1 : b.key === cur ? 1 : b.items[0].modified - a.items[0].modified));
-  }, [data, q, activeKey, root]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data, q, activeKey, root, liveKeys]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** "Active now" section: live sessions of the shown hosts (also ones the listing does not have yet). */
+  const activeNow = useMemo(() => {
+    if (!active.includes("local") || !liveKeys) return [] as SessionInfo[];
+    const ql = q.trim().toLowerCase();
+    const byKey = new Map<string, SessionInfo>();
+    for (const h of active) for (const x of data[h]?.sessions ?? []) byKey.set(`${x.host}:${x.id}`, x);
+    const map = activityStore.get().map;
+    return liveKeys.split("\n").map((k) => byKey.get(k) ?? (map[k] ? sessionFromActivity(map[k]) : null))
+      .filter((x): x is SessionInfo => !!x && (!ql || x.title.toLowerCase().includes(ql) || x.cwd.toLowerCase().includes(ql)));
+  }, [liveKeys, data, activeKey, q]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const curKey = `${root.host}:${root.path}`;
   const isOpen = (g: Group) => (q ? true : open[g.key] ?? g.key === curKey);
-  const flat = groups.flatMap((g) => (isOpen(g) ? g.items : []));
+  const flat = [...activeNow, ...groups.flatMap((g) => (isOpen(g) ? g.items : []))];
   const selected = flat.find((s) => `${s.host}:${s.id}` === sel) ?? null;
+  const detailSession = useMemo(() => {
+    if (!detail) return undefined;
+    for (const h of active) for (const x of data[h]?.sessions ?? []) if (`${x.host}:${x.id}` === detail) return x;
+    return undefined;
+  }, [detail, data, activeKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pick = (s: SessionInfo) => { const k = `${s.host}:${s.id}`; setSel(k); setDetail(k); clearAttn(skey(s.host, s.id)); };
+  const resumeOrGo = (s: SessionInfo) => {
+    if (paneForSession(s.host, s.id)) return void launch.resume(s);
+    // running in another window's terminal: go there instead of starting it twice
+    if (paneOwners.get().map[`${s.host}:${s.id}`]) return void goToTerminal(s.host, s.id);
+    launch.resume(s);
+  };
 
   const pickDir = async (h: string): Promise<string | null> => {
     if (h === "local") {
@@ -133,7 +175,8 @@ export function ClaudePanel({ root }: ToolWindowProps) {
     e.preventDefault();
     setSel(`${s.host}:${s.id}`);
     showContextMenu(e.clientX, e.clientY, [
-      { label: paneForSession(s.host, s.id) ? "Go to Terminal" : "Resume", run: () => launch.resume(s) },
+      { label: "Show Activity", run: () => pick(s) },
+      { label: paneForSession(s.host, s.id) || paneOwners.get().map[`${s.host}:${s.id}`] ? "Go to Terminal" : "Resume", run: () => resumeOrGo(s) },
       { label: "Continue Last in Project", run: () => launch.continueLast(s.host, s.cwd) },
       { label: "Fork Session", run: () => launch.fork(s) },
       { label: "New Session in Project", run: () => launch.newSession(s.host, s.cwd) },
@@ -151,8 +194,9 @@ export function ClaudePanel({ root }: ToolWindowProps) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const n = flat[Math.max(0, Math.min(flat.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
-      if (n) setSel(`${n.host}:${n.id}`);
-    } else if (e.key === "Enter" && selected) launch.resume(selected);
+      if (n) { setSel(`${n.host}:${n.id}`); if (detail) setDetail(`${n.host}:${n.id}`); }
+    } else if (e.key === "Enter" && selected) resumeOrGo(selected);
+    else if (e.key === "Escape" && detail) { e.preventDefault(); e.stopPropagation(); setDetail(null); }
   };
 
   const others = hosts.filter((h) => h !== "mc");
@@ -182,7 +226,16 @@ export function ClaudePanel({ root }: ToolWindowProps) {
       </div>
       <input className="claude-search" placeholder="Filter sessions" value={q} onChange={(e) => setQ(e.target.value)} />
       {errors.map((er) => <div key={er} className="claude-err">{er}</div>)}
-      <div className="claude-list">
+      <div className={"claude-list" + (detail ? " with-detail" : "")}>
+        {activeNow.length > 0 && (
+          <div data-testid="ai-active-now">
+            <div className="claude-group live"><span className="ai-dot" /><span>Active now</span><span className="count">{activeNow.length}</span></div>
+            {activeNow.map((s) => {
+              const k = `${s.host}:${s.id}`;
+              return <SessionRow key={"live:" + k} s={s} sel={sel === k} running={running.has(k)} showCwd onPick={() => pick(s)} onOpen={() => resumeOrGo(s)} onMenu={(e) => menu(e, s)} />;
+            })}
+          </div>
+        )}
         {groups.length === 0 && <div className="claude-empty">{loading ? "Loading sessions…" : "No sessions"}</div>}
         {groups.map((g) => (
           <div key={g.key}>
@@ -205,27 +258,52 @@ export function ClaudePanel({ root }: ToolWindowProps) {
             </div>
             {isOpen(g) && g.items.map((s) => {
               const k = `${s.host}:${s.id}`;
-              return (
-                <div key={k} className={"claude-row" + (sel === k ? " sel" : "")} title={`${s.title}\n${s.id}`} data-session={s.id} data-attn={attnFor(s.host, s.id)?.kind}
-                  onClick={() => { setSel(k); clearAttn(skey(s.host, s.id)); }} onDoubleClick={() => launch.resume(s)} onContextMenu={(e) => menu(e, s)}>
-                  <div className="t">
-                    {attnFor(s.host, s.id) && <span className={"claude-badge " + attnFor(s.host, s.id)!.kind} title={attnFor(s.host, s.id)!.text}>{attnFor(s.host, s.id)!.kind === "question" ? "needs input" : "finished"}</span>}
-                    {paneForSession(s.host, s.id) && <span className="claude-badge term" title="Open in an Ace terminal tab (Enter focuses it)">terminal</span>}
-                    {isOptedIn(s.host, s.id) && <span className="claude-badge term" title="Notifications on for this session (transcript)">notify</span>}
-                    {running.has(k) && <span className="claude-badge">running</span>}
-                    <span className="txt">{s.title}</span>
-                  </div>
-                  <div className="m">
-                    <span>{relTime(s.modified)}</span>
-                    <span>{s.approx ? "~" : ""}{s.messages} msgs</span>
-                    {s.branch && <span>{s.branch}</span>}
-                  </div>
-                </div>
-              );
+              return <SessionRow key={k} s={s} sel={sel === k} running={running.has(k)} onPick={() => pick(s)} onOpen={() => resumeOrGo(s)} onMenu={(e) => menu(e, s)} />;
             })}
           </div>
         ))}
       </div>
+      {detail && <ActivityView key={detail} sessionKey={detail} session={detailSession} onClose={() => setDetail(null)} />}
+    </div>
+  );
+}
+
+/** One session row. Subscribes to its own activity entry only, so a busy session re-renders its row, not the panel. */
+function SessionRow({ s, sel, running, showCwd, onPick, onOpen, onMenu }: {
+  s: SessionInfo; sel: boolean; running: boolean; showCwd?: boolean; onPick: () => void; onOpen: () => void; onMenu: (e: React.MouseEvent) => void;
+}) {
+  const k = `${s.host}:${s.id}`;
+  const act = useActivity(k);
+  const owner = useStoreSel(paneOwners, (o) => o.map[k]);
+  useStore(aiStore);
+  const st = liveState(act);
+  const live = isLive(st);
+  const attn = attnFor(s.host, s.id);
+  const title = act?.title && s.title === "(new session)" ? act.title : s.title;
+  const here = paneForSession(s.host, s.id);
+  return (
+    <div className={"claude-row" + (sel ? " sel" : "") + (live ? " live" : "")} title={`${title}\n${s.id}`} data-session={s.id} data-attn={attn?.kind} data-state={act ? st : undefined}
+      onClick={onPick} onDoubleClick={onOpen} onContextMenu={onMenu}>
+      <div className="t">
+        {live && <StatusPill state={st} title={act?.waitingFor ?? undefined} />}
+        {attn && <span className={"claude-badge " + attn.kind} title={attn.text}>{attn.kind === "question" ? "needs input" : "finished"}</span>}
+        {(here || owner) && <span className="claude-badge term" title={here ? "Open in an Ace terminal tab (Enter focuses it)" : "Open in a terminal of another Ace window (Enter goes there)"}>terminal</span>}
+        {isOptedIn(s.host, s.id) && <span className="claude-badge term" title="Notifications on for this session (transcript)">notify</span>}
+        {running && !live && <span className="claude-badge">running</span>}
+        <span className="txt">{title}</span>
+      </div>
+      {live ? (
+        <div className="m now" title={st === "waiting" ? act?.waitingFor ?? "" : toolLine(act?.tool, act?.target)}>
+          <span className="tool">{st === "waiting" ? act?.waitingFor || "Waiting for your input" : toolLine(act?.tool, act?.target) || "Thinking…"}</span>
+          {showCwd && <span>{basename(act?.worktree ?? s.cwd)}</span>}
+        </div>
+      ) : (
+        <div className="m">
+          <span>{relTime(s.modified)}</span>
+          {s.messages > 0 && <span>{s.approx ? "~" : ""}{s.messages} msgs</span>}
+          {s.branch && <span>{s.branch}</span>}
+        </div>
+      )}
     </div>
   );
 }

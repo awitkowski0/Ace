@@ -68,11 +68,59 @@ Tests: `node scripts/qa/ai.mjs` (needs the automation harness; uses `scripts/qa/
   notification"); `Claude: Go to Session Needing Attention` does it on demand.
 - Terminal tab titles: `Claude: <session title>` (from the transcript once it has one); a title you set yourself is never overwritten.
 
+## AI activity (what each session is doing / changing right now)
+
+Code: `src-tauri/src/claude_activity.rs` (follower, worktree mapping, pane owners), `src/components/claude/activity.ts` (store, IPC),
+`ActivityView.tsx` (activity pane), `StatusWidget.tsx`, `AiBadge.tsx` (worktree badge). Tests: `cargo test claude_activity`
+(incremental parser on fixture strings, chunk splits, mid-file priming, over-long lines, worktree/branch lookup); `cargo test --release --lib
+claude_activity::tests::live_transcripts -- --ignored --nocapture` parses the real transcripts on this machine.
+
+- **Follower (Rust, global, one per app)**: every top-level `~/.claude/projects/<cwd>/<id>.jsonl` that changes (the shared notify watcher above,
+  already debounced 700 ms) or that was written in the last 10 min when a window starts the feature is tailed from its last byte offset. A file
+  seen for the first time is primed from its last 256 KB only; nothing is re-read. Records it ignores without parsing (prefix check):
+  `api-request*`, `queue-operation`, `file-history-*`, `attachment`, `tools-used`, `cost-state`, mode/permission/owner records. Lines > 8 MB are
+  skipped; sidechain (sub-agent) records are ignored.
+- **Per session**: `state` working / waiting / done / idle; current tool + short target (`Edit src/foo.ts`, `Bash: pnpm test`, Grep pattern,
+  URL, agent description...); last assistant text line; `waitingFor` (AskUserQuestion text, ExitPlanMode, or the hook's permission message);
+  ring buffer of the last 50 events (prompt, assistant text, tool_use, tool_result ok / error with its first line, interrupt); files changed
+  (absolute paths from Edit / Write / MultiEdit / NotebookEdit inputs, max 200); started (transcript birth time) / updated (last record);
+  cwd, `gitBranch`, and the **git worktree root** of the cwd (nearest ancestor with a `.git` dir or `gitdir:` file) with its checked-out branch,
+  read from HEAD without spawning git (cached 30 s). Transitions: real user prompt -> working; tool_use -> working (AskUserQuestion /
+  ExitPlanMode -> waiting); its tool_result clears the current tool; assistant `end_turn` without tool_use or `system/turn_duration` -> done;
+  `[Request interrupted` -> idle. Hook events of Ace-launched sessions also feed it: `UserPromptSubmit` -> working, `Stop` -> done,
+  `Notification` (not the idle reminder) -> waiting with the permission message, which the transcript cannot see.
+- **Memory cap**: 64 followers, dropped after 1 h without writes; 50 events and 200 files per session.
+- **Delivery**: `ai://activity` with the compact summary to every window that called `ai_activity_start` (all project windows: `installAi`
+  starts it), at most 4 per second per session (a later one is scheduled). `ai_activity_get(key, file?)` returns summary + events + files; for a
+  session nobody follows yet (picked from the list long after its last write) it primes from the tail once and follows it from then on.
+- **Display decay** (frontend, `liveState`): Rust state only changes when the transcript does, so a `working` session without a write for 10 min
+  shows as idle (crashed, or a very long tool) and a `waiting` one after 60 min.
+- Why no PreToolUse/PostToolUse hooks: the transcript records a tool_use the moment Claude emits it and its tool_result when it ends, so they
+  would add a hook process per tool call without new information. The one thing the transcript misses (a permission prompt) comes from the
+  existing `Notification` hook.
+
+UI:
+- **AI Sessions view**: an "Active now" section on top lists working / waiting sessions of every project (spinner pill, current tool line or the
+  question, worktree folder); inside each project group live sessions sort first. Each row subscribes to its own activity entry
+  (`useStoreSel`), so a busy session re-renders one row. **Single click** opens the **activity pane** under the list (↑/↓ move it along, Esc closes
+  it); double-click / Enter still resume or focus the terminal. Context menu: `Show Activity`.
+- **Activity pane**: status pill, current tool / question / last message, branch + worktree chips, updated / started, buttons **Go to Terminal**
+  (the pane in this window, or **in another Ace window**: each window reports its Claude panes with `ai_panes_set`; `ai_goto` focuses the
+  owning window and sends it `ai://goto`, which shows and focuses the pane there), **Open Worktree** (new window; an already open one is
+  focused), **Resume** (disabled while an Ace terminal runs it). **Files changed**: click = diff HEAD vs working tree in that worktree (editor diff
+  tab, `git show HEAD:<rel>` against the worktree root), context menu = open file / copy path. **Timeline**: the last 50 events, live, auto-scrolls
+  unless you scrolled up.
+- **Switch Worktree popup** (⌃⌥W): an `AI` badge (spinner = working, orange `AI ?` = needs input) on worktrees where a session is live, tooltip =
+  current tool; the "Agent worktrees" header sums its group. Clicking the badge closes the popup and opens that session's activity.
+- **Status bar**: `AI: N working · M waiting` (all sessions on this machine, hidden when none); tooltip lists them; click = AI Sessions with the
+  session that needs input (else the newest working one) open.
+
 ## Cost
 
 Per window and host with a terminal: one `sh` + one `tail` (about 1-2 MB RSS together, 0 CPU while idle), plus one `ssh` client per remote host
 (it shares the ControlMaster connection). The JS side is a few Maps and two listeners. The shared watcher only runs while the Claude list is
-open or the fallback is enabled for some window; it was already used by the list.
+open or the fallback is enabled for some window; it was already used by the list. AI activity keeps it running while any window is open
+(every window starts the feature for its status bar widget); per change it reads only the appended bytes of the changed transcripts.
 
 ## Limits
 
@@ -81,3 +129,5 @@ open or the fallback is enabled for some window; it was already used by the list
 - Transcript heuristics can misjudge a long-running tool as a permission prompt (hence the delay) and miss a prompt that is answered quickly.
 - No click callback for OS notifications (see above).
 - Remote (mc) non-Ace sessions are only watched after an explicit opt-in.
+- AI activity is local only (remote transcripts have no watcher); remote sessions show no activity pane content.
+- The activity state of an external session is transcript based: a permission prompt in a terminal Ace did not start looks like `working`.

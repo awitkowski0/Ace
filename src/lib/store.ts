@@ -28,6 +28,14 @@ export function useStore<T extends object>(store: Store<T>): T {
   return useSyncExternalStore(store.subscribe, store.get);
 }
 
+/**
+ * Subscribe to a slice: the component re-renders only when `sel(state)` changes (Object.is). The selector must return a value
+ * that is stable while unchanged (a primitive, or an object that the store keeps by reference), never a fresh object/array.
+ */
+export function useStoreSel<T extends object, R>(store: Store<T>, sel: (s: T) => R): R {
+  return useSyncExternalStore(store.subscribe, () => sel(store.get()));
+}
+
 /** Subscribe-able list used by registries. */
 export function createRegistry<T extends { id: string }>() {
   let items: T[] = [];

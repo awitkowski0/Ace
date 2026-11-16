@@ -14,6 +14,7 @@ import { loadWorktrees, useWorktreeRows } from "./store";
 import "./worktrees.css";
 import { fileManagerName, formatShortcut, isMod } from "../../lib/platform";
 import { homeOf } from "../../lib/paths";
+import { AiWorktreeBadge } from "../claude/AiBadge";
 
 export const openSwitchWorktree = (select?: string) => openPopup("SwitchWorktree", { select });
 export const openNewWorktree = () => openPopup("NewWorktree");
@@ -45,6 +46,7 @@ export function SwitchWorktree({ onClose, props }: PopupProps) {
   const ents = useMemo(() => layoutAgents(matches, (h) => isAgentPath(h.row.wt.path), agentsOpen, !!q.trim()), [matches, agentsOpen, q]);
   const hits = useMemo(() => ents.map((e) => ("row" in e ? e.row : null)), [ents]); // null = the group header
   const gi = ents.findIndex((e) => "group" in e);
+  const agentPaths = useMemo(() => rows.filter((r) => isAgentPath(r.wt.path)).map((r) => r.wt.path), [rows]);
 
   // preselect: the requested path, else the first worktree that is not the current one ("jump somewhere else")
   useEffect(() => {
@@ -107,6 +109,7 @@ export function SwitchWorktree({ onClose, props }: PopupProps) {
             onMouseDown={(e) => { e.preventDefault(); moved.current = true; setSel(i); }} onClick={toggleAgents}>
             <span className="rp-check">{(ents[i] as { group: { open: boolean } }).group.open ? "▾" : "▸"}</span>
             <span className="se-label">Agent worktrees ({(ents[i] as { group: { count: number } }).group.count})</span>
+            <AiWorktreeBadge paths={agentPaths} before={onClose} group />
           </div>
         ) : (
           <div key={h.row.wt.path} className={"popup-row se-row rp-row wt-row" + (i === sel ? " selected" : "") + (h.row.current ? " cur" : "")}
@@ -118,6 +121,7 @@ export function SwitchWorktree({ onClose, props }: PopupProps) {
             <span className="se-label"><Hl text={h.row.name} indices={rangesToIdx(h.name)} /></span>
             <span className="wt-chip" title={h.row.branch}><BranchIcon /><span><Hl text={h.row.branch} indices={rangesToIdx(h.branch)} /></span></span>
             <Badges row={h.row} />
+            <AiWorktreeBadge paths={[h.row.wt.path]} before={onClose} />
             <span className="wt-path" title={h.row.wt.path}><bdi>{abbrevPath({ host: root?.host ?? "local", path: h.row.wt.path }, home)}</bdi></span>
           </div>
         ))}
