@@ -171,3 +171,24 @@ button.primary, .dialog-buttons button.primary { background: var(--accent-bg); c
 .rp-actions { display: flex; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--border); }
 .rp-actions button { height: 26px; padding: 0 12px; border-radius: 6px; background: var(--bg-hover); }
 .toolbar { margin-bottom: var(--tabbar-h, 0px); }
+
+/* Motion. Short enter animations only (exits stay instant so closing never feels laggy); opacity/transform only so they
+   run on the compositor; nothing on keyboard-driven high-frequency surfaces (list selection, caret, typing).
+   JS-timed transitions (editor file switch) are in lib/motion.ts. */
+@keyframes ace-pop-in { from { opacity: 0; transform: translateY(-6px) scale(.985); } }
+@keyframes ace-fade-in { from { opacity: 0; } }
+@keyframes ace-dialog-in { from { opacity: 0; transform: scale(.96); } }
+@keyframes ace-menu-in { from { opacity: 0; transform: scale(.97); } }
+@keyframes ace-slide-up { from { opacity: 0; transform: translateY(8px); } }
+@keyframes ace-panel-in { from { opacity: .4; } }
+.popup { animation: ace-pop-in 140ms cubic-bezier(.2, .8, .3, 1); transform-origin: top center; }
+.dialog-backdrop { animation: ace-fade-in 120ms ease-out; }
+.dialog { animation: ace-dialog-in 160ms cubic-bezier(.2, .8, .3, 1); }
+.menu { animation: ace-menu-in 100ms ease-out; transform-origin: top left; }
+.toolwindow { animation: ace-panel-in 140ms ease-out; }
+.ap-toast, .ap-balloon { animation: ace-slide-up 180ms cubic-bezier(.2, .8, .3, 1); }
+.tab, .tab-close, .popup-tab, .tw-tab, .icon-btn, .gbtn, .se-btn, .dialog-buttons button, button.primary { transition: background-color 90ms ease-out, color 90ms ease-out, box-shadow 120ms ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .popup, .dialog-backdrop, .dialog, .menu, .toolwindow, .ap-toast, .ap-balloon { animation: none; }
+  .tab, .tab-close, .popup-tab, .tw-tab, .icon-btn, .gbtn, .se-btn, .dialog-buttons button, button.primary { transition: none; }
+}

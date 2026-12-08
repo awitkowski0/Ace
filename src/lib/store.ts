@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 
 export interface Store<T> {
   get(): T;
@@ -28,12 +28,26 @@ export function useStore<T extends object>(store: Store<T>): T {
   return useSyncExternalStore(store.subscribe, store.get);
 }
 
-/**
- * Subscribe to a slice: the component re-renders only when `sel(state)` changes (Object.is). The selector must return a value
- * that is stable while unchanged (a primitive, or an object that the store keeps by reference), never a fresh object/array.
- */
+const shallowEq = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) if (!Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+  return true;
+};
+
+/** Subscribe to a slice of a store: the component re-renders only when `sel(state)` changes (shallow compare), so a
+ *  high-frequency field (e.g. the editor caret) does not re-render everything that reads the same store. */
 export function useStoreSel<T extends object, R>(store: Store<T>, sel: (s: T) => R): R {
-  return useSyncExternalStore(store.subscribe, () => sel(store.get()));
+  const last = useRef<{ r: R } | null>(null);
+  const get = () => {
+    const r = sel(store.get());
+    if (last.current && shallowEq(last.current.r, r)) return last.current.r;
+    last.current = { r };
+    return r;
+  };
+  return useSyncExternalStore(store.subscribe, get);
 }
 
 /** Subscribe-able list used by registries. */

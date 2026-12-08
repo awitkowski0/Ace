@@ -1,6 +1,6 @@
 /** Structure tool window (⌘7): the node tree of a .tscn (read-only), else the language server's symbols of the active file. */
 import { useEffect, useState } from "react";
-import { useStore } from "../../lib/store";
+import { useStoreSel } from "../../lib/store";
 import { editorStore, activeDocKey } from "../../editor/store";
 import { activeEditor } from "../../editor/editorRegistry";
 import { lsp } from "../../editor/lsp/api";
@@ -35,7 +35,7 @@ async function rowsFor(): Promise<StructRow[]> {
 }
 
 export function StructureWindow(_: ToolWindowProps) {
-  useStore(editorStore);
+  useStoreSel(editorStore, () => activeDocKey());
   const [rows, setRows] = useState<StructRow[]>([]);
   const [path, setPath] = useState("");
   const [sel, setSel] = useState(-1);

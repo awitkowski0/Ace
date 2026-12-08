@@ -12,7 +12,8 @@ import { FindBar } from "./FindBar";
 import { findStore } from "./find";
 import { toggleHideAllWindows } from "./hideAll";
 import { getEditor, registerEditor, setActiveEditorGroup, setViewerInFront, unregisterEditor } from "./editorRegistry";
-import { useStore } from "../lib/store";
+import { useStore, useStoreSel } from "../lib/store";
+import { softSwap } from "../lib/motion";
 import { fs, locKey } from "../lib/ipc";
 import { showContextMenu } from "../components/shell/contextMenu";
 import { CloseIcon, DiffIcon, FileIcon, PinIcon } from "../components/shell/icons";
@@ -140,13 +141,16 @@ function applyReveal(groupId: string, ed: editor.IStandaloneCodeEditor | undefin
 }
 
 function EditorGroupView({ id }: { id: string }) {
-  const { groups, docs, activeGroup, reveal } = useStore(editorStore);
+  // not useStore(editorStore): that would re-render every group (tabs + editor host) on each caret move
+  const { groups, docs, activeGroup, reveal } = useStoreSel(editorStore, (s) => ({ groups: s.groups, docs: s.docs, activeGroup: s.activeGroup, reveal: s.reveal }));
   const { open: findOpen } = useStore(findStore);
   const g = groups[id];
   const edRef = useRef<editor.IStandaloneCodeEditor>();
   const tabsRef = useRef<HTMLDivElement>(null);
   const lastText = useRef<string | null>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const prevKey = useRef<string | null>(null);
   const [keysReady, setKeysReady] = useState(false);
   useEffect(() => { keymapReady.then(() => setKeysReady(true)); }, []);
   useEffect(() => () => { unregisterEditor(id); }, [id]);
@@ -154,6 +158,11 @@ function EditorGroupView({ id }: { id: string }) {
   const activeKey = g?.active ?? null;
   // a reveal request can arrive before or after the model is mounted: try on every relevant change + on model switch
   useEffect(doApply, [doApply, reveal?.nonce, activeKey, keysReady]);
+  // a short cross-fade when the group switches files (not on first mount / first file)
+  useEffect(() => {
+    if (prevKey.current && activeKey && prevKey.current !== activeKey) softSwap(bodyRef.current);
+    prevKey.current = activeKey;
+  }, [activeKey]);
   useEffect(() => {
     tabsRef.current?.querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeKey, g?.tabs.length]);
@@ -234,7 +243,7 @@ function EditorGroupView({ id }: { id: string }) {
         </div>
       )}
       {isActiveGroup && findOpen && doc?.kind !== "diff" && <FindBar groupId={id} />}
-      <div className="editor-body">
+      <div className="editor-body" ref={bodyRef}>
         {diffTabs.map((key) => (
           <div key={key} style={{ position: "absolute", inset: 0, display: g.active === key ? "block" : "none" }}>
             <Suspense fallback={null}><DiffView spec={docs[key].diff!} tabKey={key} groupId={id} /></Suspense>
@@ -365,7 +374,7 @@ function Node({ n }: { n: LayoutNode }) {
 }
 
 export default function EditorArea() {
-  const { layout } = useStore(editorStore);
+  const layout = useStoreSel(editorStore, (s) => s.layout);
 
   // Reload clean open docs on external change.
   useEffect(() => {

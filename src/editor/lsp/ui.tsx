@@ -1,7 +1,7 @@
 /** Problems + Usages tool windows, status widget, File Structure and Intentions popups. No monaco imports. */
 import { isWithin, relativeTo } from "../../lib/paths";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useStore } from "../../lib/store";
+import { useStore, useStoreSel } from "../../lib/store";
 import { basename } from "../../lib/ipc";
 import { projectStore } from "../../lib/project";
 import { editorStore } from "../store";
@@ -76,7 +76,7 @@ export function ProblemsPanel() {
   const { byUri } = useStore(diagStore);
   const { root } = useStore(projectStore);
   const { servers } = useStore(statusStore);
-  useStore(editorStore);
+  useStoreSel(editorStore, () => activeDoc());
   const sid = activeServerId();
   const sst = sid ? servers[sid] : undefined;
   const [tab, setTab] = useState<"file" | "project" | "run">("file");
@@ -150,7 +150,7 @@ export function UsagesPanel() {
 export function InspectionWidget() {
   const { byUri } = useStore(diagStore);
   const { servers } = useStore(statusStore);
-  useStore(editorStore);
+  useStoreSel(editorStore, () => activeDoc());
   useStore(lspSettings);
   const { paused } = useStore(godotPaused);
   const d = activeDoc();
