@@ -6,7 +6,8 @@ import { ChevronDown, ChevronRight, FileIcon, FolderIcon } from "../shell/icons"
 import { showContextMenu } from "../shell/contextMenu";
 import { confirmDialog } from "../shell/dialogs";
 import { openFile, saveAll } from "../../editor/store";
-import { absLoc, alertError, git, gitStore, log, pushCurrent, refreshAll, type Change } from "./api";
+import { absLoc, alertError, git, gitStore, log, pushCurrent, refreshAll, withActivity, type Change } from "./api";
+import { toast } from "../profiles/notice";
 import { CollapseAllIcon, DiffIcon, ExpandAllIcon, RefreshIcon, RollbackIcon } from "./icons";
 import { VirtualList } from "./VirtualList";
 import { openChangeDiff } from "./diff";
@@ -127,8 +128,9 @@ export async function doCommit(andPush: boolean) {
     const paths = sel.map((c) => c.path);
     const origs = sel.flatMap((c) => (c.orig ? [c.orig] : []));
     log(`$ git commit${s.amend ? " --amend" : ""} -m "${msg.split("\n")[0]}" (${sel.length} files)`, "cmd");
-    const out = await git.commit(root, msg, s.amend, paths, origs);
+    const out = await withActivity(s.amend ? "Amending commit…" : "Committing…", () => git.commit(root, msg, s.amend, paths, origs));
     log(out.trim(), "out");
+    if (!andPush) toast(`${s.amend ? "Amended" : "Committed"} ${sel.length} file${sel.length === 1 ? "" : "s"}: ${msg.split("\n")[0].slice(0, 60)}`, "ok", 3500);
     patch({ message: "", amend: false });
     await refreshAll();
     if (andPush) await pushCurrent();

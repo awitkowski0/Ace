@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useStore } from "../../lib/store";
 import { showContextMenu } from "../shell/contextMenu";
 import { VirtualList } from "./VirtualList";
-import { git, gitStore, refreshAll, type Commit, type CommitFile } from "./api";
+import { git, gitStore, refreshAll, setGitPanelTab, type Commit, type CommitFile } from "./api";
 import { RefreshIcon, StopIcon } from "./icons";
 import { openCommitFileDiff } from "./diff";
 import { basename } from "../../lib/ipc";
@@ -161,11 +161,10 @@ function ConsoleTab() {
 }
 
 export function GitPanel(_: ToolWindowProps) {
-  const [tab, setTab] = useState<"log" | "console">(() => (localStorage.getItem("ace.git.tab") as "log" | "console") || "log");
-  const { job } = useStore(gitStore);
-  const set = (t: "log" | "console") => { setTab(t); try { localStorage.setItem("ace.git.tab", t); } catch {} };
+  const { job, panelTab: tab } = useStore(gitStore);
+  const set = setGitPanelTab;
   // surface the console when a network op starts
-  useEffect(() => { if (job !== null) setTab("console"); }, [job]);
+  useEffect(() => { if (job !== null) gitStore.set({ panelTab: "console" }); }, [job]);
   return (
     <div className="gpanel" data-gpanel tabIndex={-1}>
       <div className="gtabs">

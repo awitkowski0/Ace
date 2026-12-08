@@ -3,7 +3,9 @@ import { createStore } from "../../lib/store";
 import { projectStore } from "../../lib/project";
 import { setBranch } from "../../lib/shell";
 import { saveAll } from "../../editor/store";
-import { confirmDialog } from "../shell/dialogs";
+import { choiceDialog } from "../shell/dialogs";
+import { toast } from "../profiles/notice";
+import { showToolWindow } from "../../lib/layout";
 
 export interface Change {
   path: string;
@@ -43,7 +45,12 @@ export const git = {
   checkout: (root: Location, name: string, create = false, startPoint?: string, track = false) =>
     invoke<string>("git_checkout", { root, name, create, startPoint: startPoint ?? null, track }),
   deleteBranch: (root: Location, name: string, force = false) => invoke<string>("git_delete_branch", { root, name, force }),
-  stream: (root: Location, op: "fetch" | "pull" | "push", args: string[]) => invoke<number>("git_stream", { root, op, args }),
+  /** Start a streamed network op. Every caller (Git menu, Asset Dev flows) gets the status bar progress for free. */
+  stream: async (root: Location, op: "fetch" | "pull" | "push", args: string[]) => {
+    const job = await invoke<number>("git_stream", { root, op, args });
+    beginActivity(job, STREAM_TITLE[op], job);
+    return job;
+  },
   log: (root: Location, skip: number, limit: number, all: boolean, search?: string) =>
     invoke<Commit[]>("git_log", { root, skip, limit, all, rev: null, search: search ?? null }),
   commitFiles: (root: Location, hash: string) => invoke<CommitFile[]>("git_commit_files", { root, hash }),
@@ -54,14 +61,52 @@ export const git = {
 // ---------------- state ----------------
 
 export interface ConsoleLine { text: string; kind: "cmd" | "out" | "err" | "ok"; job?: number }
+/** Something git is doing right now (shown in the status bar). `job` is set for cancellable streamed ops. */
+export interface GitActivity { id: number; title: string; detail: string; job: number | null }
 interface GitState {
   root: Location | null;
   status: Status | null;
   console: ConsoleLine[];
   job: number | null; // running streamed job
   logVersion: number; // bump to make the Log tab reload
+  activities: GitActivity[];
+  panelTab: "log" | "console";
 }
-export const gitStore = createStore<GitState>({ root: null, status: null, console: [], job: null, logVersion: 0 });
+const savedTab = (): "log" | "console" => { try { return localStorage.getItem("ace.git.tab") === "console" ? "console" : "log"; } catch { return "log"; } };
+export const gitStore = createStore<GitState>({ root: null, status: null, console: [], job: null, logVersion: 0, activities: [], panelTab: savedTab() });
+
+const STREAM_TITLE = { fetch: "Fetching…", pull: "Updating…", push: "Pushing…" } as const;
+const ended = new Set<number>(); // streamed jobs whose done event beat the invoke() reply
+let localIds = 0;
+export function beginActivity(id: number, title: string, job: number | null = null) {
+  if (ended.delete(id)) return;
+  gitStore.set((s) => ({ activities: [...s.activities.filter((a) => a.id !== id), { id, title, detail: "", job }] }));
+}
+export function endActivity(id: number) {
+  if (!gitStore.get().activities.some((a) => a.id === id)) { if (id > 0) ended.add(id); return; }
+  gitStore.set((s) => ({ activities: s.activities.filter((a) => a.id !== id) }));
+}
+function activityDetail(id: number, line: string) {
+  const t = line.trim();
+  if (!t) return;
+  gitStore.set((s) => (s.activities.some((a) => a.id === id) ? { activities: s.activities.map((a) => (a.id === id ? { ...a, detail: t.slice(0, 90) } : a)) } : {}));
+}
+/** Run `fn` with a status bar activity. */
+export async function withActivity<T>(title: string, fn: () => Promise<T>): Promise<T> {
+  const id = -++localIds;
+  beginActivity(id, title);
+  try { return await fn(); } finally { endActivity(id); }
+}
+
+export function setGitPanelTab(t: "log" | "console") {
+  gitStore.set({ panelTab: t });
+  try { localStorage.setItem("ace.git.tab", t); } catch {}
+}
+/** Open the Git tool window on its Console tab. */
+export function showGitConsole() {
+  setGitPanelTab("console");
+  showToolWindow("git");
+}
 
 export const absLoc = (rel: string): Location => {
   const { root, status } = gitStore.get();
@@ -134,7 +179,7 @@ export function startGit() {
     const k = root ? locKey(root) : "";
     if (k === last) return;
     last = k;
-    gitStore.set({ root, status: null, console: [], job: null });
+    gitStore.set({ root, status: null, console: [], job: null, activities: [] });
     if (root) refreshNow();
     else setBranch(null);
   };
@@ -150,9 +195,10 @@ export function startGit() {
   const finished = new Map<number, boolean>();
   streamWaiters.waiters = waiters;
   streamWaiters.finished = finished;
-  listen<{ job: number; line: string }>("git://output", (e) => log(e.payload.line, "out", e.payload.job));
+  listen<{ job: number; line: string }>("git://output", (e) => { log(e.payload.line, "out", e.payload.job); activityDetail(e.payload.job, e.payload.line); });
   listen<{ job: number; op: string; ok: boolean; code: number | null }>("git://done", (e) => {
     const { job, op, ok, code } = e.payload;
+    endActivity(job);
     log(ok ? `git ${op} finished` : `git ${op} failed (exit ${code ?? "killed"})`, ok ? "ok" : "err", job);
     gitStore.set({ job: null });
     const w = waiters.get(job);
@@ -166,16 +212,43 @@ const streamWaiters: { waiters: Map<number, (ok: boolean) => void>; finished: Ma
 
 const rootOrNull = () => gitStore.get().root;
 
+/** Error dialog with a way to the full output. */
+async function failDialog(title: string, message: string) {
+  const r = await choiceDialog({ title, message: message.slice(0, 600), buttons: [{ label: "Show Git Log", value: "log" }, { label: "OK", value: null, primary: true }] });
+  if (r.value === "log") showGitConsole();
+}
 export async function alertError(title: string, e: unknown) {
   log(String(e), "err");
-  await confirmDialog({ title, message: String(e).slice(0, 600), okLabel: "OK" });
+  await failDialog(title, String(e));
+}
+
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+/** One line for the success toast, from git's own output. */
+function summary(op: "fetch" | "pull" | "push", out: string[], st: Status | null): string {
+  const all = out.join("\n");
+  const branch = st?.branch ?? "HEAD";
+  if (op === "push") {
+    if (/Everything up-to-date/i.test(all)) return "Nothing to push: everything is up to date";
+    const to = out.map((l) => l.match(/->\s*(\S+)\s*$/)?.[1]).find(Boolean);
+    return `Pushed ${branch}${to ? ` to ${st?.upstream ?? to}` : ""}`;
+  }
+  if (op === "pull") {
+    if (/Already up.to.date/i.test(all)) return "Already up to date";
+    const stat = out.find((l) => /\d+ files? changed/.test(l));
+    return stat ? `Updated ${branch}: ${stat.trim()}` : `Updated ${branch}`;
+  }
+  const refs = out.filter((l) => /->/.test(l)).length;
+  return refs ? `Fetched: ${plural(refs, "ref")} updated` : "Fetched: nothing new";
 }
 
 /** Run a streamed network op; resolves with success. Shows an error dialog on failure. */
 export async function stream(op: "fetch" | "pull" | "push", args: string[] = []): Promise<boolean> {
   const root = rootOrNull();
   if (!root) return false;
-  if (gitStore.get().job !== null) { log("Another git operation is still running", "err"); return false; }
+  if (gitStore.get().job !== null) {
+    toast("Another git operation is still running. Click the git progress in the status bar to see it or cancel it.", "warn", 5000);
+    return false;
+  }
   log(`$ git ${[op, ...args].join(" ")}`, "cmd");
   try {
     const job = await git.stream(root, op, args);
@@ -184,10 +257,11 @@ export async function stream(op: "fetch" | "pull" | "push", args: string[] = [])
       if (streamWaiters.finished.has(job)) { resolve(streamWaiters.finished.get(job)!); streamWaiters.finished.delete(job); }
       else streamWaiters.waiters.set(job, resolve);
     });
+    const out = gitStore.get().console.filter((l) => l.job === job && l.kind === "out").map((l) => l.text);
     if (!ok) {
-      const tail = gitStore.get().console.filter((l) => l.job === job).slice(-4).map((l) => l.text).join("\n");
-      await confirmDialog({ title: `${op[0].toUpperCase()}${op.slice(1)} Failed`, message: tail || `git ${op} failed`, okLabel: "OK" });
-    }
+      const tail = out.slice(-4).join("\n");
+      await failDialog(`${op[0].toUpperCase()}${op.slice(1)} Failed`, tail || `git ${op} failed`);
+    } else toast(summary(op, out, gitStore.get().status), "ok", 3500);
     return ok;
   } catch (e) {
     await alertError("Git", e);
@@ -206,12 +280,13 @@ export async function pushCurrent() {
   return stream("push", st.upstream ? [] : ["-u", "origin", st.branch]);
 }
 
-/** Run a short git command with console logging + error dialog. */
-export async function exec<T>(label: string, fn: () => Promise<T>): Promise<T | undefined> {
+/** Run a short git command with console logging, status bar progress, a toast on success (`done`) and an error dialog. */
+export async function exec<T>(label: string, fn: () => Promise<T>, done?: string): Promise<T | undefined> {
   log(`$ git ${label}`, "cmd");
   try {
-    const r = await fn();
+    const r = await withActivity(`git ${label.split(" ")[0]}…`, fn);
     if (typeof r === "string" && r.trim()) log(r.trim(), "out");
+    if (done) toast(done, "ok", 3000);
     return r;
   } catch (e) {
     await alertError("Git", e);
@@ -225,5 +300,5 @@ export async function checkout(name: string, opts: { create?: boolean; startPoin
   const root = rootOrNull();
   if (!root) return;
   await saveAll();
-  await exec(`checkout ${opts.create ? "-b " : opts.track ? "--track " : ""}${name}`, () => git.checkout(root, name, !!opts.create, opts.startPoint, !!opts.track));
+  await exec(`checkout ${opts.create ? "-b " : opts.track ? "--track " : ""}${name}`, () => git.checkout(root, name, !!opts.create, opts.startPoint, !!opts.track), `Checked out ${name}`);
 }

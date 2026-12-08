@@ -367,7 +367,8 @@ struct OutEv { job: u64, line: String }
 #[derive(Serialize, Clone)]
 struct DoneEv { job: u64, op: String, ok: bool, code: Option<i32> }
 
-fn pump(mut r: impl Read + Send + 'static, app: AppHandle, label: String, job: u64) -> std::thread::JoinHandle<()> {
+/// Forward a pipe line by line; signals `fin` at EOF.
+fn pump(mut r: impl Read + Send + 'static, app: AppHandle, label: String, job: u64, fin: std::sync::mpsc::Sender<()>) {
     std::thread::spawn(move || {
         let (mut buf, mut cur) = ([0u8; 4096], Vec::<u8>::new());
         let flush = |cur: &mut Vec<u8>| {
@@ -383,7 +384,8 @@ fn pump(mut r: impl Read + Send + 'static, app: AppHandle, label: String, job: u
             }
         }
         flush(&mut cur);
-    })
+        let _ = fin.send(());
+    });
 }
 
 /// op: "fetch" | "pull" | "push". `args` are extra flags/refspecs. Returns the job id (= process registry id).
@@ -414,11 +416,15 @@ pub async fn git_stream(app: AppHandle, window: tauri::WebviewWindow, root: Loca
         let job = procs::register_killer_for(&label, "git", &format!("git {op} ({})", root.path), Some(pid), Box::new(move || {
             let _ = kc.lock().unwrap().kill();
         }));
-        let mut hs = vec![];
-        if let Some(s) = so { hs.push(pump(s, app.clone(), label.clone(), job)); }
-        if let Some(s) = se { hs.push(pump(s, app.clone(), label.clone(), job)); }
+        let (fin_tx, fin_rx) = std::sync::mpsc::channel::<()>();
+        let mut pumps = 0;
+        if let Some(s) = so { pump(s, app.clone(), label.clone(), job, fin_tx.clone()); pumps += 1; }
+        if let Some(s) = se { pump(s, app.clone(), label.clone(), job, fin_tx.clone()); pumps += 1; }
+        drop(fin_tx);
         std::thread::spawn(move || {
-            for h in hs { let _ = h.join(); }
+            // Wait for git itself, not for pipe EOF: a process git started can inherit the pipes and outlive it
+            // (an ssh ControlMaster with ControlPersist keeps stderr open for minutes), and waiting on EOF then meant
+            // `git://done` never fired, so the UI showed nothing and kept the op marked as running.
             let code = loop {
                 match child.lock().unwrap().try_wait() {
                     Ok(Some(s)) => break s.code(),
@@ -427,6 +433,12 @@ pub async fn git_stream(app: AppHandle, window: tauri::WebviewWindow, root: Loca
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             };
+            // let the readers flush git's last lines (normally instant), but never block on a pipe held by a straggler
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(400);
+            for _ in 0..pumps {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                if fin_rx.recv_timeout(left).is_err() { break; }
+            }
             procs::unregister(job);
             crate::windows::emit_window(&app, &label, "git://done", DoneEv { job, op, ok: code == Some(0), code });
         });

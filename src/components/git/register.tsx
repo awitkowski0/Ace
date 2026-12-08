@@ -1,4 +1,5 @@
-import { registerToolWindow } from "../../toolwindows/registry";
+import { registerStatusWidget, registerToolWindow } from "../../toolwindows/registry";
+import { GitActivityWidget } from "./ActivityWidget";
 import { registerAction } from "../../actions/registry";
 import { registerPopup, openPopup } from "../shell/popups";
 import { BranchIcon } from "../shell/icons";
@@ -36,6 +37,8 @@ registerToolWindow({
   order: 12,
   component: GitPanel,
 });
+
+registerStatusWidget({ id: "git-activity", side: "right", order: 5, component: GitActivityWidget });
 
 registerPopup("GitBranches", BranchesPopup);
 registerPopup("GitDiff", DiffPopup);

@@ -67,3 +67,14 @@
 .git-gutter-deleted { background: transparent; width: 0 !important; height: 0 !important; margin-left: 2px;
   border-left: 5px solid #bf616a; border-top: 4px solid transparent; border-bottom: 4px solid transparent; position: relative; top: 100%; transform: translateY(-4px); }
 .git-blame-inline { color: var(--fg-faint); font-size: 11px; font-style: normal; background: rgba(255,255,255,.03); }
+
+/* status bar git progress (ActivityWidget.tsx) */
+.git-activity { gap: 6px; max-width: 420px; min-width: 0; animation: ace-fade-in 140ms ease-out; }
+.git-activity-title { flex: none; }
+.git-activity-detail { color: var(--fg-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; font-family: var(--font-mono); font-size: 11px; }
+.git-activity-more { color: var(--fg-faint); flex: none; }
+.git-activity-cancel { flex: none; width: 16px; height: 16px; display: grid; place-items: center; border-radius: 4px; color: var(--fg-dim); font-size: 10px; }
+.git-activity-cancel:hover { background: var(--bg-selected); color: var(--fg); }
+.git-spinner { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--fg-faint); border-top-color: var(--accent); animation: git-spin 700ms linear infinite; }
+@keyframes git-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .git-spinner { animation-duration: 2.4s; } }
