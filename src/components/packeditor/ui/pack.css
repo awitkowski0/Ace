@@ -163,6 +163,16 @@
 .pe-layer { flex: none; margin-top: 4px; padding: 0 5px; border-radius: 8px; font-size: 10px; line-height: 16px; color: var(--fg-dim); border: 1px solid var(--border); white-space: nowrap; max-width: 78px; overflow: hidden; text-overflow: ellipsis; }
 .pe-layer.visual { color: var(--nord14); border-color: var(--nord14); }
 .pe-layer.suit { color: var(--nord8); border-color: var(--nord8); }
+/* list widgets: colours, chips (crackle bones / faces) */
+.pe-list { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.pe-list-i { display: flex; align-items: center; gap: 2px; }
+.pe-list-add { padding: 0; }
+.pe-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-top: 1px; }
+.pe-chip { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-input); color: var(--fg-dim); font-size: 11px; }
+.pe-chip.on { color: var(--fg); border-color: var(--accent); }
+.pe-chip .x { padding: 0; line-height: 1; color: var(--fg-dim); }
+.pe-chip .x:hover { color: var(--fg); }
+.pe-chip-in { flex: 1; min-width: 70px; width: auto; }
 .pe-phase { padding: 2px 0 4px; }
 .pe-phase.sel { background: var(--bg-hover); border-radius: 4px; }
 .pe-phase .pe-note { padding: 0 0 0 4px; font-size: 11px; }

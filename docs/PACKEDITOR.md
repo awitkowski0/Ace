@@ -12,7 +12,7 @@ tuning in the designer and broad changes in text mix freely.
 | File | Opens as | What you can do |
 |---|---|---|
 | `data/<ns>/armors/**.json` | Suit | Model with every place the kit renders from (beams, visuals, projectiles, flight jets). Tier, flight setup, keybinds. Each ability's beam for this suit (`assets.beam`): colours, sizes, count, opacity, first/third-person offset; drag the offset in 3D. |
-| `data/<ns>/abilities/**.js` | Ability | Where each render leaves the body (`from:`): point, bone, offset, relative; drag on a preview suit. Its command console (pages, desktop windows, widgets, theme), laid out like the game draws it: drag/resize windows, recolour the theme. Its radial wheel. |
+| `data/<ns>/abilities/**.js` | Ability | Where each render leaves the body (`from:`): point, bone, offset, relative; drag on a preview suit. The beam, crackle, energy loop and glow visuals each get a tab for their options (an empty box removes the key), previewed on the suit's model. Its command console (pages, desktop windows, widgets, theme), laid out like the game draws it: drag/resize windows, recolour the theme. Its radial wheel. |
 | `data/<ns>/huds/*.js\|json` | HUD | Screen at a GUI scale with every element where `HudLayout` puts it (sample values). Drag to move, arrows nudge, add/delete Text, Bar, Image; anchors re-anchor in place. |
 | `data/<ns>/flight_profiles/*.json` | Flight | Jets with their flames on a preview suit; anchor, when, aim, flame settings; inherited jets from `parent`. |
 | `assets/<ns>/guide/<book>/<lang>/(entries\|categories)/**.json` | Guide | Pages in order with a page preview in the guide markup; every field of the page type (`GuideSchema`); retype, reorder, add, delete pages. |

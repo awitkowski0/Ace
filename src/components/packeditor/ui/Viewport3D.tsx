@@ -9,7 +9,12 @@ import { RigView } from "../../animstudio/ui/viewport/rigView";
 import type { RigModel } from "../../animstudio/ui/model";
 import type { NumVec3 } from "../../animstudio/core";
 import type { Pose } from "../../animstudio/core/sample";
+import { focusScale } from "../core/crackle";
+import { lumpFactor } from "../core/energyLoop";
 import type { Cone, Quat } from "../core/flight";
+
+/** Dark crackle dots: sizes are a dot's width in px; `count` is per bone, or per block (16 px) of a beam. */
+export interface DotLook { colors: string[]; count: number; size: [number, number]; satellites: number; alpha: number }
 
 export interface Marker {
   id: string;
@@ -29,11 +34,25 @@ export interface Marker {
     spacing?: number;
     /** the beam goes on past `length`: its last stretch fades out */
     fade?: boolean;
-    opacity?: number };
+    opacity?: number;
+    /** extra soft additive glow shells round the beam, out to twice the glow radius */
+    bloom?: number;
+    /** crackle dots along the beam, scattered up to `spread` px from its axis */
+    crackle?: DotLook & { spread: number } };
   /** a flame cone along `dir` */
   flame?: { length: number; width: number; core: string; outer: string };
   /** cones along `dir` drawn the way JetFlameRenderer does (flame cones, nozzle glow, anti-grav pad); wins over `flame` */
   cones?: Cone[];
+  /** crackle dots on the cubes of the named bones' faces, drawn in world space (a ghost marker carries them) */
+  dots?: DotLook & { bones: string[]; faces: string[];
+    /** px the dots hang off the faces */
+    float?: number;
+    /** dots swell near `at` (scene px): `grow` times at the point, easing to 1 at `reach` px away (focusScale) */
+    focus?: { at: NumVec3; grow: number; reach: number } };
+  /** glowing bones: the named bones' cubes drawn again over the rig, in world space (a ghost marker carries it) -- `emissive` in the rig's own texture at full brightness, darkened by `tint` (a #RRGGBB); any other blend as a tinted highlight */
+  glow?: { bones: string[] | "all"; blend: string; tint: string; alpha: number };
+  /** an energy loop: lumpy glowing tubes on cubic Bézier curves (four control points each, scene px), drawn in world space (a ghost marker carries it) */
+  loop?: { curves: Array<[NumVec3, NumVec3, NumVec3, NumVec3]>; width: number; glow: number; bloom: number; glowAlpha: number; lit: boolean; lumps: number; lumpiness: number; core: string; color: string; alpha: number };
   /** drawn only (no ball, label or picking) */
   ghost?: boolean;
   movable?: boolean;
@@ -210,7 +229,21 @@ export function Viewport3D({ rig, texture, markers, selected, onSelect, onDrag, 
       else if (m.ghost) g.quaternion.setFromUnitVectors(Y, new THREE.Vector3(0, -1, 0));
       k.markers.add(g);
       k.groups.set(m.id, g);
-      if (m.ghost) { addCones(k, g, m.cones ?? []); continue; }
+      if (m.ghost) {
+        addCones(k, g, m.cones ?? []);
+        if (m.loop) addLoop(k, m.loop);
+        if (m.glow) addGlow(k, m.glow);
+        if (m.dots) {
+          addDots(k, k.markers, boneDots(k, m, m.dots), m.dots, rng(m.id + "s"));
+          const f = m.dots.focus;
+          if (f) {
+            const ring = new THREE.Mesh(new THREE.SphereGeometry(Math.max(0.1, f.reach), 16, 10), new THREE.MeshBasicMaterial({ color: 0xebcb8b, wireframe: true, transparent: true, opacity: 0.35, depthWrite: false }));
+            ring.position.set(...f.at);
+            k.markers.add(ring);
+          }
+        }
+        continue;
+      }
       const ball = new THREE.Mesh(new THREE.SphereGeometry(sel ? 1.1 : 0.8, 16, 12), new THREE.MeshBasicMaterial({ color: new THREE.Color(m.color), depthTest: false, transparent: true, opacity: sel ? 1 : 0.85 }));
       ball.renderOrder = 10;
       if (m.dim) (ball.material as T.MeshBasicMaterial).opacity = 0.45;
@@ -223,10 +256,10 @@ export function Viewport3D({ rig, texture, markers, selected, onSelect, onDrag, 
           const len = b.length;
           const fadeLen = b.fade ? Math.min(len * 0.3, 48) : 0;
           // cylinders along +Y of the marker's group (which runs along `dir`), from the origin out; the last stretch fades
-          const cyl = (r: number, y0: number, y1: number, col: string, op: number, x: number) => {
+          const cyl = (r: number, y0: number, y1: number, col: string, op: number, x: number, add = false) => {
             const geo = new THREE.CylinderGeometry(r, r, y1 - y0, 12, 1, true);
             geo.translate(x, (y0 + y1) / 2, 0);
-            g.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: new THREE.Color(col), transparent: true, opacity: op, depthWrite: false, side: THREE.DoubleSide })));
+            g.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: new THREE.Color(col), transparent: true, opacity: op, depthWrite: false, side: THREE.DoubleSide, blending: add ? THREE.AdditiveBlending : THREE.NormalBlending })));
           };
           const op = b.opacity ?? 1;
           for (let i = 0; i < n; i++) {
@@ -239,8 +272,20 @@ export function Viewport3D({ rig, texture, markers, selected, onSelect, onDrag, 
                 cyl(b.width, y0, y1, b.core ?? "#FFFFFF", 0.9 * f * op, x);
               } else cyl(b.width, y0, y1, b.end ?? m.color, 0.55 * f, x);
             }
+            // bloom: shells from the glow's radius out to twice it, each fainter
+            const shells = Math.min(8, Math.round(b.bloom ?? 0));
+            for (let j = 1; j <= shells; j++) cyl((b.glow ?? b.width) * (1 + j / shells), 0, len - fadeLen, b.end ?? m.color, 0.2 * op * (1 - j / (shells + 1)), x, true);
           }
-          beamInfo.set(m.id, JSON.stringify({ n, r: b.width, glow: b.glow ?? b.width, len, fade: !!b.fade }));
+          if (b.crackle) {
+            const c = b.crackle;
+            const rnd = rng(m.id + "c");
+            const dots: Dot[] = Array.from({ length: Math.min(300, Math.round(c.count * len / 16)) }, () => {
+              const a = rnd() * Math.PI * 2, rad = Math.sqrt(rnd()) * c.spread;
+              return { p: new THREE.Vector3(Math.cos(a) * rad, rnd() * len, Math.sin(a) * rad), ...dotLook(c, rnd) };
+            });
+            addDots(k, g, dots, c, rnd);
+          }
+          beamInfo.set(m.id, JSON.stringify({ n, r: b.width, glow: b.glow ?? b.width, len, fade: !!b.fade, ...(b.bloom ? { bloom: b.bloom } : {}) }));
         } else if (m.cones) {
           addCones(k, g, m.cones);
         } else if (m.flame) {
@@ -335,6 +380,148 @@ export function Viewport3D({ rig, texture, markers, selected, onSelect, onDrag, 
       el.style.display = hidden ? "none" : "";
       el.style.transform = `translate(${((v.x + 1) / 2) * r.width + 8}px, ${((1 - v.y) / 2) * r.height - 8}px)`;
     }
+  }
+}
+
+// ---------------------------------------------------------------- crackle dots
+
+/** A small deterministic random stream per marker, so a still frame of dots does not change on every redraw. */
+function rng(seed: string): () => number {
+  let a = 1779033703;
+  for (let i = 0; i < seed.length; i++) a = Math.imul(a ^ seed.charCodeAt(i), 3432918353);
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+interface Dot { p: T.Vector3; r: number; c: string }
+/** A dot's radius (half a width picked from `size`, never below a visible 0.3 px) and colour. */
+const dotLook = (look: DotLook, rnd: () => number) => ({ r: Math.max(0.3, (look.size[0] + rnd() * (look.size[1] - look.size[0])) / 2), c: look.colors[Math.floor(rnd() * look.colors.length)] });
+
+/** Dots, each with `satellites` small ones round it, as one instanced sphere mesh in `parent`. */
+function addDots(k: Kit, parent: T.Object3D, dots: Dot[], look: DotLook, rnd: () => number) {
+  const { THREE } = k;
+  const all: Dot[] = [];
+  for (const d of dots) {
+    all.push(d);
+    for (let i = 0; i < look.satellites; i++) {
+      const off = new THREE.Vector3(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize().multiplyScalar(d.r * (1.5 + rnd()));
+      all.push({ p: d.p.clone().add(off), r: d.r * 0.4, c: d.c });
+    }
+  }
+  if (!all.length) return;
+  const mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshBasicMaterial({ transparent: true, opacity: look.alpha, depthWrite: false }), all.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), col = new THREE.Color();
+  all.forEach((d, i) => {
+    mesh.setMatrixAt(i, m.compose(d.p, q, new THREE.Vector3(d.r, d.r, d.r)));
+    mesh.setColorAt(i, col.set(d.c));
+  });
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 6;
+  parent.add(mesh);
+}
+
+/** Random points on the allowed faces of the cubes of the named bones (matched ignoring case), in world space, as the rig is posed now. */
+function boneDots(k: Kit, m: Marker, look: NonNullable<Marker["dots"]>): Dot[] {
+  const { THREE } = k;
+  const rnd = rng(m.id);
+  k.rig.group.updateMatrixWorld(true);
+  const byLower = new Map([...k.rig.bones.keys()].map((n) => [n.toLowerCase(), n]));
+  const out: Dot[] = [];
+  const p = new THREE.Vector3(), n = new THREE.Vector3(), at = new THREE.Vector3();
+  for (const want of look.bones) {
+    const meshes = [...(k.rig.bones.get(byLower.get(want.toLowerCase()) ?? want)?.cubes.values() ?? [])].map((c) => c.mesh);
+    if (!meshes.length) continue;
+    for (let i = 0; i < look.count; i++) {
+      const mesh = meshes[Math.floor(rnd() * meshes.length)];
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      const { min, max } = mesh.geometry.boundingBox!;
+      const x = min.x + rnd() * (max.x - min.x), y = min.y + rnd() * (max.y - min.y), z = min.z + rnd() * (max.z - min.z);
+      // the faces as the rig draws them (rigView `corners`): north is the cube's min z, east its max x
+      switch (look.faces[Math.floor(rnd() * look.faces.length)]) {
+        case "north": p.set(x, y, min.z); n.set(0, 0, -1); break;
+        case "south": p.set(x, y, max.z); n.set(0, 0, 1); break;
+        case "east": p.set(max.x, y, z); n.set(1, 0, 0); break;
+        case "west": p.set(min.x, y, z); n.set(-1, 0, 0); break;
+        case "up": p.set(x, max.y, z); n.set(0, 1, 0); break;
+        default: p.set(x, min.y, z); n.set(0, -1, 0);
+      }
+      mesh.localToWorld(p);
+      n.transformDirection(mesh.matrixWorld);
+      const dot = dotLook(look, rnd);
+      const f = look.focus;
+      const swell = f ? focusScale(f, p.distanceTo(at.set(...f.at))) : 1;
+      out.push({ p: p.clone().addScaledVector(n, 0.1 + (look.float ?? 0)), ...dot, r: dot.r * swell });
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- glowing bones
+
+/** The named bones' cubes (matched ignoring case), drawn again just in front of the rig as it is posed now. */
+function addGlow(k: Kit, g: NonNullable<Marker["glow"]>) {
+  const { THREE } = k;
+  k.rig.group.updateMatrixWorld(true);
+  const byLower = new Map([...k.rig.bones.keys()].map((n) => [n.toLowerCase(), n]));
+  const names = g.bones === "all" ? [...k.rig.bones.keys()] : g.bones.map((b) => byLower.get(b.toLowerCase()) ?? b);
+  const common = { transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 };
+  for (const name of names) {
+    for (const { mesh } of k.rig.bones.get(name)?.cubes.values() ?? []) {
+      const base = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as T.MeshLambertMaterial;
+      const mat = g.blend === "emissive"
+        ? new THREE.MeshBasicMaterial({ ...common, map: base.map, color: new THREE.Color(g.tint), opacity: g.alpha, alphaTest: 0.05 })
+        : new THREE.MeshBasicMaterial({ ...common, color: new THREE.Color(g.tint), opacity: 0.45 * g.alpha, blending: THREE.AdditiveBlending });
+      const o = new THREE.Mesh(mesh.geometry.clone(), mat);
+      o.matrixAutoUpdate = false;
+      o.matrix.copy(mesh.matrixWorld);
+      o.renderOrder = 4;
+      k.markers.add(o);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- energy loop
+
+/** The loop's tubes: a lumpy core, the glow round it, and `bloom` fainter shells out to twice the glow, each swept along its curve. Also the curve's control polygon. */
+function addLoop(k: Kit, l: NonNullable<Marker["loop"]>) {
+  const { THREE } = k;
+  const N = 64, SEG = 8;
+  for (const c of l.curves) {
+    const curve = new THREE.CubicBezierCurve3(...c.map((p) => new THREE.Vector3(...p)) as [T.Vector3, T.Vector3, T.Vector3, T.Vector3]);
+    const centers = curve.getSpacedPoints(N);
+    const fr = curve.computeFrenetFrames(N, false);
+    const tube = (scale: number, col: string, op: number, mode: "add" | "flat" | "lit") => {
+      const pos: number[] = [], idx: number[] = [];
+      for (let i = 0; i <= N; i++) {
+        const r = (l.width / 2) * scale * lumpFactor(l, i / N);
+        for (let j = 0; j < SEG; j++) {
+          const a = (j / SEG) * Math.PI * 2;
+          const v = centers[i].clone().addScaledVector(fr.normals[i], Math.cos(a) * r).addScaledVector(fr.binormals[i], Math.sin(a) * r);
+          pos.push(v.x, v.y, v.z);
+          if (i < N) { const b = i * SEG, n = (i + 1) * SEG, j2 = (j + 1) % SEG; idx.push(b + j, n + j, n + j2, b + j, n + j2, b + j2); }
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      geo.setIndex(idx);
+      const opts = { color: new THREE.Color(col), transparent: true, opacity: op, depthWrite: false, side: THREE.DoubleSide };
+      if (mode === "lit") geo.computeVertexNormals();
+      // lit: the core is an ordinary shaded material, not full-bright
+      const mesh = new THREE.Mesh(geo, mode === "lit" ? new THREE.MeshLambertMaterial(opts) : new THREE.MeshBasicMaterial({ ...opts, blending: mode === "add" ? THREE.AdditiveBlending : THREE.NormalBlending }));
+      mesh.renderOrder = 5;
+      k.markers.add(mesh);
+    };
+    const shells = Math.min(8, l.bloom);
+    for (let j = 1; j <= shells; j++) tube(l.glow * (1 + j / shells), l.color, 0.25 * l.glowAlpha * l.alpha * (1 - j / (shells + 1)), "add");
+    tube(l.glow, l.color, 0.45 * l.glowAlpha * l.alpha, "add");
+    tube(1, l.core, 0.95 * l.alpha, l.lit ? "lit" : "flat");
+    const poly = new THREE.Line(new THREE.BufferGeometry().setFromPoints(c.map((p) => new THREE.Vector3(...p))), new THREE.LineBasicMaterial({ color: 0xebcb8b, transparent: true, opacity: 0.4, depthTest: false }));
+    poly.renderOrder = 9;
+    k.markers.add(poly);
   }
 }
 

@@ -7,13 +7,20 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import type { NumVec3 } from "../../animstudio/core";
 import { POINTS, POINT_DOC, anchorFrame, anchorValue, offsetForSceneDelta, type AnchorSpec } from "../core/anchors";
 import { clampRect, readConsole, setConsoleProps, themeTokens, THEME_KEYS, type ConsoleModel, type ConsoleTarget, type ConsoleWindow } from "../core/console";
-import { effectiveBeam, fromHands, readBeamVisuals, setBeamOption, setSuitBeam, suitAbilityIndex, suitBeamOwn, type BeamVisual } from "../core/beam";
+import { effectiveBeam, fromHands, readBeamVisuals, setBeamCrackle, setBeamOption, setSuitBeam, suitAbilityIndex, suitBeamOwn, type BeamVisual } from "../core/beam";
+import { beamCrackleOpts, crackleFocus, crackleLook, crackleTarget, readCrackleVisuals, setCrackleFocus, setCrackleOption, type CrackleVisual } from "../core/crackle";
+import { glowLook, readGlowVisuals, setGlowOption, tintToHex, type GlowVisual } from "../core/glow";
+import { energyLoopLook, loopCurves, readEnergyLoopVisuals, setEnergyLoopOption, type EnergyLoopVisual } from "../core/energyLoop";
 import { applyEdits } from "../core/jsdsl";
 import { packRoot, stem } from "../core/kinds";
+import { fileToScene } from "../core/visuals";
 import { readRenderSources, readSuit, setRenderFrom, type RenderSource } from "../core/suit";
 import { addTimingRow, buildTimeline, findStatRows, findTuneRows, setLastsLiteral, setStatCell, setTuneCell, type StatRow, type TuneRow, type StatCol, type TimingCtx } from "../core/timing";
 import { loadSuitModel, useAsync } from "./data";
 import { BeamInspector, type CrossStatus, type SuitLayer } from "./BeamPanel";
+import { CrackleInspector } from "./CracklePanel";
+import { EnergyLoopInspector } from "./EnergyLoopPanel";
+import { GlowInspector } from "./GlowPanel";
 import { TimelineView, TimingInspector, type TimingStatus } from "./TimingPanel";
 import { currentText, editFile } from "./crossFile";
 import { loadTimingFiles, newRowTarget, type TimingFiles } from "./timingData";
@@ -27,13 +34,28 @@ import { openFile } from "../../../editor/store";
 
 const PLAYER = playerRigModel();
 
-type Tab = "renders" | "beam" | "timing" | "console" | "wheel";
+type Tab = "renders" | "beam" | "crackle" | "loop" | "glow" | "timing" | "console" | "wheel";
 const NO_FILES: TimingFiles = { files: [], ownDefaults: [] };
+/** Visuals with a panel of their own: not listed among the renders, no body point to drag. */
+const OWN_PANEL = new Set(["thematic:crackle", "thematic:energy_loop", "thematic:glow", "thematic:eye_glow"]);
+/** The preview's dot look in px (blocks x 16). */
+const dotsOf = (l: ReturnType<typeof crackleLook>) => ({ colors: l.colors, count: l.count, size: [l.size[0] * 16, l.size[1] * 16] as [number, number], satellites: l.satellites, alpha: l.alpha });
+/** A crackle visual's `focus` for the preview: its point is written in file pixels, the rig is in scene space. */
+function focusOf(v: unknown) {
+  const f = crackleFocus(v);
+  return f ? { ...f, at: fileToScene(f.at) } : undefined;
+}
+/** A beam visual's bloom (a cylinder only) and nested crackle, for its preview marker. */
+function beamExtras(bv: BeamVisual, style: string) {
+  const opts = beamCrackleOpts(bv.opts.crackle);
+  const look = opts && crackleLook(opts);
+  return { bloom: typeof bv.opts.bloom === "number" && style === "cylinder" ? bv.opts.bloom : 0, crackle: look ? { ...dotsOf(look), spread: look.spread * 16 } : undefined };
+}
 const baseName = (p: string) => p.replace(/\\/g, "/").split("/").pop() ?? p;
 
 export default function AbilityView({ host, path, text, edit }: ViewProps) {
   const parsed = useMemo(() => {
-    try { return { sources: readRenderSources(text), beams: readBeamVisuals(text), console: readConsole(text), error: null }; } catch (e) { return { sources: [] as RenderSource[], beams: [] as BeamVisual[], console: null as ConsoleModel | null, error: e }; }
+    try { return { sources: readRenderSources(text), beams: readBeamVisuals(text), crackles: readCrackleVisuals(text), loops: readEnergyLoopVisuals(text), glows: readGlowVisuals(text), console: readConsole(text), error: null }; } catch (e) { return { sources: [] as RenderSource[], beams: [] as BeamVisual[], crackles: [] as CrackleVisual[], loops: [] as EnergyLoopVisual[], glows: [] as GlowVisual[], console: null as ConsoleModel | null, error: e }; }
   }, [text]);
   const pr = packRoot(path);
   const [roots] = useAsync(() => resourceRoots(host, path), [host, path], [] as string[]);
@@ -83,18 +105,21 @@ export default function AbilityView({ host, path, text, edit }: ViewProps) {
   }, [host]);
 
   if (parsed.error) return <ParseError error={parsed.error} />;
-  const { sources, beams, console: con } = parsed;
+  const { sources, beams, crackles, loops, glows, console: con } = parsed;
   const beamSrc = sources.filter((s) => s.kind === "thematic:beam").map((s) => s.index);
   const beamIdxOfSource = (si: number) => beamSrc.indexOf(si);
   const target = pr ? newRowTarget(tfiles, pr.root, pr.ns) : "";
 
   // ---- tree
   const nodes: TreeNode[] = [];
-  nodes.push({ id: "renders", label: "Renders", icon: "i-folder", children: sources.map((s) => ({
+  nodes.push({ id: "renders", label: "Renders", icon: "i-folder", children: sources.filter((s) => !OWN_PANEL.has(s.kind ?? "")).map((s) => ({
     id: `src:${s.index}`, label: (s.kind ?? s.method).replace(/^thematic:/, ""), icon: "i-render",
     hint: s.from.length ? s.from.map((f) => (f.kind === "bone" ? f.bone : f.point)).join(", ") : s.fromRaw === undefined ? "eyes" : "?",
   })) });
   if (beams.length) nodes.push({ id: "beam", label: "Beam", icon: "i-render", children: beams.map((b) => ({ id: `beam:${b.index}`, label: `beam look · line ${b.line}`, icon: "i-render" })) });
+  if (crackles.length) nodes.push({ id: "crackle", label: "Crackle", icon: "i-render", children: crackles.map((c) => ({ id: `crackle:${c.index}`, label: `crackle look · line ${c.line}`, icon: "i-render", hint: crackleTarget(c.opts).bones.join(", ") || undefined })) });
+  if (loops.length) nodes.push({ id: "loop", label: "Energy loop", icon: "i-render", children: loops.map((l) => ({ id: `loop:${l.index}`, label: `energy loop · line ${l.line}`, icon: "i-render", hint: typeof l.opts.bone === "string" ? l.opts.bone : undefined })) });
+  if (glows.length) nodes.push({ id: "glow", label: "Glow", icon: "i-render", children: glows.map((v) => ({ id: `glow:${v.index}`, label: `${v.id === "thematic:eye_glow" ? "eye glow" : "glow"} · line ${v.line}`, icon: "i-render", hint: glowLook(v.opts).bones === "all" ? "all" : (glowLook(v.opts).bones as string[]).join(", ") })) });
   if (isJs) nodes.push({ id: "timing", label: "Timing", icon: "i-theme", hint: timeline.total === null ? undefined : `${Math.round(timeline.total * 100) / 100} s`, children: timeline.steps.filter((s) => s.kind === "phase").map((s) => ({ id: `phase:${s.name}`, label: s.name, icon: "i-entry", hint: s.seconds === null ? "?" : `${s.seconds} s` })) });
   if (con?.windows.length || con?.pages.length) {
     nodes.push({ id: "console", label: "Console", icon: "i-console", children: [
@@ -109,6 +134,9 @@ export default function AbilityView({ host, path, text, edit }: ViewProps) {
     setSel(id);
     if (!id) return;
     if (id === "beam" || id.startsWith("beam:")) setTab("beam");
+    else if (id === "crackle" || id.startsWith("crackle:")) setTab("crackle");
+    else if (id === "loop" || id.startsWith("loop:")) setTab("loop");
+    else if (id === "glow" || id.startsWith("glow:")) setTab("glow");
     else if (id === "timing" || id.startsWith("phase:")) setTab("timing");
     else if (id === "renders" || id.startsWith("src:")) setTab("renders");
     else if (id === "wheel" || id.startsWith("entry:")) setTab("wheel");
@@ -122,6 +150,11 @@ export default function AbilityView({ host, path, text, edit }: ViewProps) {
 
   const setFrom = (index: number, v: unknown, live = false) => edit((cur) => setRenderFrom(cur, index, v), live);
   const setOpt = (bi: number) => (key: string, v: unknown, live = false) => edit((cur) => setBeamOption(cur, bi, key, v), live);
+  const setBeamCrk = (bi: number) => (key: string, v: unknown, live = false) => edit((cur) => setBeamCrackle(cur, bi, key, v), live);
+  const setCrackle = (ci: number) => (key: string, v: unknown, live = false) => edit((cur) => setCrackleOption(cur, ci, key, v), live);
+  const setGlow = (gi: number) => (key: string, v: unknown, live = false) => edit((cur) => setGlowOption(cur, gi, key, v), live);
+  const setLoop = (li: number) => (key: string, v: unknown, live = false) => edit((cur) => setEnergyLoopOption(cur, li, key, v), live);
+  const setFocus = (ci: number) => (key: string, v: unknown, live = false) => edit((cur) => setCrackleFocus(cur, ci, key, v), live);
   const setSuit = (key: string, v: unknown) => {
     if (!suitLayer || suitLayer.index < 0 || !pr) return;
     cross("beam", suitLayer.path, (cur) => { const i = suitAbilityIndex(cur, pr.ns, name); return i < 0 ? null : setSuitBeam(cur, i, key, v); });
@@ -135,7 +168,7 @@ export default function AbilityView({ host, path, text, edit }: ViewProps) {
   const setCon = (t: ConsoleTarget, v: Record<string, unknown>, live = false) => edit((cur) => setConsoleProps(cur, t, v), live);
 
   // ---- 3D markers: every anchor of every source
-  const markers: Marker[] = sources.flatMap((s) => (s.from.length ? s.from : s.fromRaw === undefined ? [{ kind: "point", point: "eyes", offset: [0, 0, 0], relative: "facing" } as AnchorSpec] : []).map((spec, fi) => {
+  const markers: Marker[] = sources.filter((s) => !OWN_PANEL.has(s.kind ?? "")).flatMap((s) => (s.from.length ? s.from : s.fromRaw === undefined ? [{ kind: "point", point: "eyes", offset: [0, 0, 0], relative: "facing" } as AnchorSpec] : []).map((spec, fi) => {
     const fr = anchorFrame(spec);
     const bv = s.kind === "thematic:beam" ? beams[beamIdxOfSource(s.index)] : undefined;
     // a beam visual is drawn from its point along the look (forward), as wide and long as the layers say
@@ -143,11 +176,31 @@ export default function AbilityView({ host, path, text, edit }: ViewProps) {
     const label = `${(s.kind ?? s.method).replace(/^thematic:/, "")} · ${spec.kind === "bone" ? spec.bone : spec.point}${eff && eff.scale.value !== 1 ? ` · x${eff.scale.value}` : ""}`;
     return {
       id: `src:${s.index}:${fi}`, pos: fr.origin, dir: eff ? ([0, 0, -1] as NumVec3) : fr.out, color: "#88c0d0", label, movable: s.fromRaw !== undefined,
-      beam: eff ? { length: eff.drawn.length * 16, width: Math.max(0.12, eff.drawn.radius * 16), glow: Math.max(0.3, eff.drawn.glow * 16), core: eff.coreColor.value, end: eff.glowColor.value, count: eff.count.value, spacing: eff.spacing.value * 16, fade: eff.drawn.cut, opacity: eff.opacity.value } : undefined,
+      beam: eff ? { length: eff.drawn.length * 16, width: Math.max(0.12, eff.drawn.radius * 16), glow: Math.max(0.3, eff.drawn.glow * 16), core: eff.coreColor.value, end: eff.glowColor.value, count: eff.count.value, spacing: eff.spacing.value * 16, fade: eff.drawn.cut, opacity: eff.opacity.value, ...beamExtras(bv!, eff.style.value) } : undefined,
     };
   }));
+  // crackle visuals: dots on the named bones of the preview model (no body point to drag)
+  crackles.forEach((c) => {
+    const look = crackleLook(c.opts);
+    const t = crackleTarget(c.opts);
+    markers.push({ id: `crackle:${c.index}:0`, pos: [0, 0, 0], color: "#2e3440", label: "crackle", ghost: true, dots: { ...dotsOf(look), bones: t.bones, faces: t.faces, float: look.float, focus: focusOf(c.opts.focus) } });
+  });
+  // glow visuals: the named bones lit on the preview model
+  glows.forEach((v) => {
+    const look = glowLook(v.opts);
+    markers.push({ id: `glow:${v.index}:0`, pos: [0, 0, 0], color: "#ebcb8b", label: "glow", ghost: true, glow: { bones: look.bones, blend: look.blend, tint: tintToHex(look.tint), alpha: look.alpha } });
+  });
+  // energy loops: lumpy tubes on their curves, on the model
+  loops.forEach((l) => {
+    const look = energyLoopLook(l.opts);
+    const curves = loopCurves(l.opts).map((c) => c.map(fileToScene) as [NumVec3, NumVec3, NumVec3, NumVec3]);
+    markers.push({ id: `loop:${l.index}:0`, pos: [0, 0, 0], color: "#bf616a", label: "energy loop", ghost: true, loop: { ...look, curves, core: look.coreColor } });
+  });
   const selSrc = sel?.startsWith("src:") ? sources[Number(sel.split(":")[1])] : undefined;
   const selBeam = sel === "beam" ? 0 : sel?.startsWith("beam:") ? Number(sel.slice(5)) : -1;
+  const selCrackle = sel === "crackle" ? 0 : sel?.startsWith("crackle:") ? Number(sel.slice(8)) : -1;
+  const selGlow = sel === "glow" ? 0 : sel?.startsWith("glow:") ? Number(sel.slice(5)) : -1;
+  const selLoop = sel === "loop" ? 0 : sel?.startsWith("loop:") ? Number(sel.slice(5)) : -1;
   const selMarker = selBeam >= 0 ? (beamSrc[selBeam] === undefined ? null : `src:${beamSrc[selBeam]}:0`) : sel && sel.split(":").length === 2 ? sel + ":0" : sel;
 
   const onDrag = (mid: string, delta: NumVec3, phase: "move" | "end") => {
@@ -168,17 +221,20 @@ export default function AbilityView({ host, path, text, edit }: ViewProps) {
       <div className="pe-tabs">
         <button className={tab === "renders" ? "on" : ""} onClick={() => setTab("renders")}>Renders</button>
         {beams.length > 0 && <button className={tab === "beam" ? "on" : ""} onClick={() => select(selBeam >= 0 ? sel! : "beam:0")} data-testid="pe-tab-beam">Beam</button>}
+        {crackles.length > 0 && <button className={tab === "crackle" ? "on" : ""} onClick={() => select(selCrackle >= 0 ? sel! : "crackle:0")} data-testid="pe-tab-crackle">Crackle</button>}
+        {glows.length > 0 && <button className={tab === "glow" ? "on" : ""} onClick={() => select(selGlow >= 0 ? sel! : "glow:0")} data-testid="pe-tab-glow">Glow</button>}
+        {loops.length > 0 && <button className={tab === "loop" ? "on" : ""} onClick={() => select(selLoop >= 0 ? sel! : "loop:0")} data-testid="pe-tab-loop">Energy loop</button>}
         {isJs && <button className={tab === "timing" ? "on" : ""} onClick={() => select("timing")} data-testid="pe-tab-timing">Timing</button>}
         {(con?.windows.length ?? 0) > 0 && <button className={tab === "console" ? "on" : ""} onClick={() => setTab("console")} data-testid="pe-tab-console">Console</button>}
         {con?.wheel && <button className={tab === "wheel" ? "on" : ""} onClick={() => setTab("wheel")}>Wheel</button>}
-        {(tab === "renders" || tab === "beam") && (
+        {(tab === "renders" || tab === "beam" || tab === "crackle" || tab === "loop" || tab === "glow") && (
           <label className="pe-pick">Preview on
             <input list="pe-suits" className="pe-in" value={preview} placeholder="(player)" onChange={(e) => { setPreview(e.target.value); try { localStorage.setItem("packeditor.previewSuit", e.target.value); } catch { /* per-viewer convenience */ } }} />
             <datalist id="pe-suits">{suits.slice(0, 2000).map((s) => <option key={s.id} value={s.id} />)}</datalist>
           </label>
         )}
       </div>
-      {(tab === "renders" || tab === "beam") && <Viewport3D rig={model?.rig ?? PLAYER} texture={model?.texture ?? null} markers={markers} selected={selMarker} onSelect={(m) => m && select(m.split(":").slice(0, 2).join(":"))} onDrag={onDrag} testId="pe-vp3" />}
+      {(tab === "renders" || tab === "beam" || tab === "crackle" || tab === "loop" || tab === "glow") && <Viewport3D rig={model?.rig ?? PLAYER} texture={model?.texture ?? null} markers={markers} selected={selMarker} onSelect={(m) => m && select(m.split(":").slice(0, 2).join(":"))} onDrag={onDrag} testId="pe-vp3" />}
       {tab === "timing" && <TimelineView tl={timeline} sel={sel} select={select} />}
       {tab === "console" && con && <ConsoleCanvas con={con} lang={lang} page={page ?? con.pages[0]?.id ?? null} setPage={setPage} sel={sel} select={select} setCon={setCon} />}
       {tab === "wheel" && con?.wheel && <WheelPreview con={con} lang={lang} sel={sel} select={select} />}
@@ -189,8 +245,20 @@ export default function AbilityView({ host, path, text, edit }: ViewProps) {
     if (selSrc) return <SourceInspector s={selSrc} setFrom={(v, l) => setFrom(selSrc.index, v, l)} onBeam={beamIdxOfSource(selSrc.index) >= 0 ? () => select(`beam:${beamIdxOfSource(selSrc.index)}`) : undefined} />;
     if (selBeam >= 0) {
       const bv = beams[selBeam];
-      return bv ? <BeamInspector bv={bv} hands={fromHands(bv.from)} suit={suitLayer} suitText={suitEntry ? baseName(suitEntry.path) : null} setOpt={setOpt(selBeam)} setSuit={setSuit} status={xstatus.beam}
+      return bv ? <BeamInspector bv={bv} hands={fromHands(bv.from)} suit={suitLayer} suitText={suitEntry ? baseName(suitEntry.path) : null} setOpt={setOpt(selBeam)} setCrackle={setBeamCrk(selBeam)} setSuit={setSuit} status={xstatus.beam}
         openSuit={() => suitEntry && void openFile({ host, path: suitEntry.path })} /> : <Empty title="No such beam" />;
+    }
+    if (selCrackle >= 0) {
+      const cv = crackles[selCrackle];
+      return cv ? <CrackleInspector cv={cv} rigBones={(model?.rig ?? PLAYER).bones.map((b) => b.name)} setOpt={setCrackle(selCrackle)} setFocus={setFocus(selCrackle)} /> : <Empty title="No such crackle" />;
+    }
+    if (selGlow >= 0) {
+      const gv = glows[selGlow];
+      return gv ? <GlowInspector gv={gv} rigBones={(model?.rig ?? PLAYER).bones.map((b) => b.name)} setOpt={setGlow(selGlow)} /> : <Empty title="No such glow" />;
+    }
+    if (selLoop >= 0) {
+      const lv = loops[selLoop];
+      return lv ? <EnergyLoopInspector lv={lv} rigBones={(model?.rig ?? PLAYER).bones.map((b) => b.name)} setOpt={setLoop(selLoop)} /> : <Empty title="No such energy loop" />;
     }
     if (sel === "timing" || sel?.startsWith("phase:")) return <TimingInspector name={name} ctx={ctx} stats={stats} timeline={timeline} previewId={preview} target={target} edits={timingEdits} status={xstatus.timing} sel={sel} />;
     if (!con) return sources.length ? <Empty title="Select a render" detail="Pick one in the tree or the view to move where it comes out." /> : <Empty title="This ability draws nothing from the body" />;

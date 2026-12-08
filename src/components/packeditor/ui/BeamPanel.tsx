@@ -5,7 +5,9 @@
  */
 import type { ReactNode } from "react";
 import { BEAM_FIELDS, effectiveBeam, hexColor, layerOf, type BeamField, type BeamVisual, type EffectiveBeam, type Eff, type Layer } from "../core/beam";
+import { CRACKLE_LOOK_FIELDS, beamCrackleOpts } from "../core/crackle";
 import { BEAM_DEFAULTS, type BeamKey } from "../core/suit";
+import { OptionFields } from "./OptionFields";
 import { BoolField, ColorField, EnumField, NumberField, Section, TextField } from "./widgets";
 
 /** The preview suit's entry for this ability, as the inspector needs it. */
@@ -46,13 +48,15 @@ function Wrap({ layer, onReset, children, testId }: { layer: Layer; onReset?: ()
   );
 }
 
-export function BeamInspector({ bv, hands, suit, suitText, setOpt, setSuit, status, openSuit }: {
+export function BeamInspector({ bv, hands, suit, suitText, setOpt, setCrackle, setSuit, status, openSuit }: {
   bv: BeamVisual;
   hands: boolean;
   suit: SuitLayer | null;
   /** the preview suit's file name, for messages */
   suitText: string | null;
   setOpt: (key: string, value: unknown, live?: boolean) => void;
+  /** one key of the visual's nested `crackle` object */
+  setCrackle: (key: string, value: unknown, live?: boolean) => void;
   setSuit: (key: string, value: unknown) => void;
   status: CrossStatus | null;
   openSuit: () => void;
@@ -112,6 +116,9 @@ export function BeamInspector({ bv, hands, suit, suitText, setOpt, setSuit, stat
     );
   };
 
+  const crackle = beamCrackleOpts(bv.opts.crackle);
+  const crackleRaw = Object.fromEntries(Object.entries(bv.raw).filter(([k]) => k.startsWith("crackle.")).map(([k, v]) => [k.slice(8), v]));
+
   return (
     <>
       <Section title={`Beam · line ${bv.line}`}>
@@ -129,6 +136,18 @@ export function BeamInspector({ bv, hands, suit, suitText, setOpt, setSuit, stat
           {BEAM_FIELDS.filter((f) => f.group === g.id).map(field)}
         </Section>
       ))}
+      {bv.editable && (
+        <Section title="Crackle" open={crackle !== null || bv.raw.crackle !== undefined}>
+          {bv.raw.crackle !== undefined
+            ? <div className="pe-row" data-testid="pe-beam-opt-crackle"><div className="pe-row-l">crackle</div><div className="pe-row-r pe-ro" title="An expression in the script: edit it in the code pane">{bv.raw.crackle}</div></div>
+            : (
+              <>
+                <BoolField label="crackle" value={crackle ? true : undefined} doc="dark crackle dots along the beam (true for the defaults, or an object of options)" testId="pe-beam-opt-crackle" onChange={(v) => setOpt("crackle", v ? true : undefined)} />
+                {crackle && <OptionFields fields={CRACKLE_LOOK_FIELDS} opts={crackle} raw={crackleRaw} set={setCrackle} tid="pe-beam-crackle" />}
+              </>
+            )}
+        </Section>
+      )}
       <Section title={suit ? `Suit · ${suit.id}` : "Suit"} right={suit && suit.index >= 0 ? <button className="pe-link" onClick={openSuit}>Open</button> : undefined}>
         <SuitFields suit={suit} suitText={suitText} setSuit={setSuit} />
         {status && (

@@ -7,8 +7,8 @@
  *   3. the default (the docs' "(1)", "(80 layered ...)" and Ace's BEAM_DEFAULTS for the suit keys).
  * Pure: finding the visual literals, editing one key of one, and resolving what is drawn.
  */
-import { applyEdits, entry, jsSource, objArg, plain, preferredQuote, scanCalls, setProp, strArg, type JsCall, type JsObj, type TextEdit } from "./jsdsl";
-import { parseAnchor, type AnchorSpec } from "./anchors";
+import type { AnchorSpec } from "./anchors";
+import { readVisuals, setVisualOption, setVisualSubOption, type VisualCall } from "./visuals";
 import { BEAM_DEFAULTS, readSuit, setJson, nameMatches, type BeamKey } from "./suit";
 
 export type BeamFieldKind = "num" | "enum" | "color" | "bool" | "text";
@@ -45,6 +45,7 @@ export const BEAM_FIELDS: BeamField[] = [
   { key: "spacing", kind: "num", group: "look", suit: "spacing", step: 0.01, min: 0, doc: "how far apart they are (the suit's)" },
   { key: "size", kind: "num", group: "look", suit: "size", step: 0.005, min: 0, doc: "the core's width (the suit's)" },
   { key: "glowSize", kind: "num", group: "look", suit: "glowSize", step: 0.01, min: 0, doc: "how far the glow reaches past the core (the suit's)" },
+  { key: "bloom", kind: "num", group: "look", dflt: 0, step: 1, min: 0, doc: "extra soft additive glow shells round a cylinder beam (0 = none); each wider and fainter, out to about twice the glow width" },
   { key: "opacity", kind: "num", group: "look", suit: "thirdPersonOpacity", step: 0.05, min: 0, doc: "third-person opacity (the suit's)" },
   { key: "firstPersonOpacity", kind: "num", group: "look", suit: "firstPersonOpacity", step: 0.05, min: 0, doc: "first-person opacity (the suit's)" },
   { key: "coreColor", kind: "color", group: "colour", suit: "startColor", doc: "the core colour (the suit's startColor)" },
@@ -64,62 +65,15 @@ export const SUIT_FALLBACK: Record<string, BeamKey> = Object.fromEntries(BEAM_FI
 
 // ---------------------------------------------------------------- finding and editing the visual literal
 
-export interface BeamVisual {
-  /** index among the file's `visual("thematic:beam", ...)` calls */
-  index: number;
-  /** 1-based line */
-  line: number;
-  /** the options that are plain literals */
-  opts: Record<string, unknown>;
-  /** the options that are expressions (a constant, a call): key -> source, read-only here */
-  raw: Record<string, string>;
-  from: AnchorSpec[];
-  /** an object literal (or no options at all) we can edit; false when the options are a variable */
-  editable: boolean;
-}
+export type BeamVisual = VisualCall;
 
-function beamCalls(src: string): Array<{ call: JsCall; obj?: JsObj }> {
-  return scanCalls(src).filter((c) => c.method === "visual" && strArg(c) === "thematic:beam").map((call) => ({ call, obj: objArg(call) }));
-}
+export const readBeamVisuals = (src: string): BeamVisual[] => readVisuals(src, "thematic:beam");
 
-export function readBeamVisuals(src: string): BeamVisual[] {
-  return beamCalls(src).map(({ call, obj }, index) => {
-    const raw: Record<string, string> = {};
-    for (const e of obj?.entries ?? []) if (e.value.t === "other" || e.value.t === "fn") raw[e.key] = src.slice(e.value.s, e.value.e);
-    const fromRaw = plain(entry(obj, "from")?.value);
-    const list = Array.isArray(fromRaw) ? fromRaw : fromRaw === undefined ? [] : [fromRaw];
-    return {
-      index,
-      line: src.slice(0, call.s).split("\n").length,
-      opts: (plain(obj) ?? {}) as Record<string, unknown>,
-      raw,
-      from: list.map(parseAnchor).filter((a): a is AnchorSpec => !!a),
-      editable: !!obj || call.args.length <= 1,
-    };
-  });
-}
+/** Set (or with `undefined`, remove) one option of the n-th beam visual: a minimal edit of its object literal (see setVisualOption). */
+export const setBeamOption = (src: string, index: number, key: string, value: unknown): string => setVisualOption(src, "thematic:beam", index, key, value);
 
-/**
- * Set (or with `undefined`, remove) one option of the n-th beam visual: a minimal edit of its object literal. A visual with
- * no options gets `, { key: value }`; removing the last option removes the whole object. Unchanged when the options are not a
- * literal.
- */
-export function setBeamOption(src: string, index: number, key: string, value: unknown): string {
-  const x = beamCalls(src)[index];
-  if (!x) return src;
-  if (!x.obj) {
-    if (value === undefined || x.call.args.length > 1) return src;
-    const first = x.call.args[0];
-    return applyEdits(src, [{ s: first.e, e: first.e, text: `, { ${key}: ${jsSource(value, preferredQuote(src))} }` }]);
-  }
-  const only = x.obj.entries.length === 1 && x.obj.entries[0].key === key;
-  if (value === undefined && only) {
-    const prev = x.call.args[x.call.args.indexOf(x.obj) - 1];
-    const e: TextEdit = { s: prev ? prev.e : x.obj.s, e: x.obj.e, text: "" };
-    return applyEdits(src, [e]);
-  }
-  return applyEdits(src, [setProp(src, x.obj, key, value)]);
-}
+/** Set (or remove) one key of the n-th beam visual's `crackle` object; `crackle: true` becomes an object on the first key and comes back when the last goes (see setVisualSubOption). */
+export const setBeamCrackle = (src: string, index: number, key: string, value: unknown): string => setVisualSubOption(src, "thematic:beam", index, "crackle", key, value, true);
 
 // ---------------------------------------------------------------- the suit's layer
 

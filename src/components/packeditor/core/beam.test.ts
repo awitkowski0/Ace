@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { effectiveBeam, fromHands, hexColor, layerOf, readBeamVisuals, setBeamOption, setSuitBeam, suitAbilityIndex, suitBeamOwn } from "./beam";
+import { BEAM_FIELDS, effectiveBeam, fromHands, hexColor, layerOf, readBeamVisuals, setBeamCrackle, setBeamOption, setSuitBeam, suitAbilityIndex, suitBeamOwn } from "./beam";
 
 // The shape of Thematic's unibeam.js, reproduced here, never read from the repo.
 const UNI = `component(component => {
@@ -58,6 +58,59 @@ describe("setBeamOption", () => {
   it("multiline literals get the key on its own line", () => {
     const t = `c.visual("thematic:beam", {\n    from: "chest",\n    when: "held",\n});`;
     expect(setBeamOption(t, 0, "scale", 2)).toBe(`c.visual("thematic:beam", {\n    from: "chest",\n    when: "held",\n    scale: 2,\n});`);
+  });
+});
+
+describe("bloom", () => {
+  it("is a look number from 0 up, whole steps, and edits like any option", () => {
+    expect(BEAM_FIELDS.find((f) => f.key === "bloom")).toMatchObject({ kind: "num", group: "look", min: 0, step: 1, dflt: 0 });
+    expect(setBeamOption(UNI, 0, "bloom", 3)).toBe(UNI.replace(`when: { state: "firing" } }`, `when: { state: "firing" }, bloom: 3 }`));
+    expect(readBeamVisuals(setBeamOption(UNI, 0, "bloom", 3))[0].opts.bloom).toBe(3);
+  });
+});
+
+describe("nested crackle", () => {
+  const BARE = `c.visual("thematic:beam", { style: "cylinder", crackle: true });`;
+  const OBJ = `c.visual("thematic:beam", { style: "cylinder", crackle: { count: 6, colors: ["#101010"] } });`;
+  it("reads true, an object, and an expression inside it as read-only", () => {
+    expect(readBeamVisuals(BARE)[0].opts.crackle).toBe(true);
+    expect(readBeamVisuals(OBJ)[0].opts.crackle).toEqual({ count: 6, colors: ["#101010"] });
+    const v = readBeamVisuals(`c.visual("thematic:beam", { crackle: { count: N, size: 0.05 } });`)[0];
+    expect(v.raw).toEqual({ "crackle.count": "N" });
+    expect(v.opts.crackle).toEqual({ count: undefined, size: 0.05 });
+    expect(readBeamVisuals(`c.visual("thematic:beam", { crackle: LOOK });`)[0].raw).toEqual({ crackle: "LOOK" });
+  });
+  it("the toggle is the crackle key itself: true, or removed", () => {
+    expect(setBeamOption(`c.visual("thematic:beam", { style: "cone" });`, 0, "crackle", true)).toBe(`c.visual("thematic:beam", { style: "cone", crackle: true });`);
+    expect(setBeamOption(BARE, 0, "crackle", undefined)).toBe(`c.visual("thematic:beam", { style: "cylinder" });`);
+  });
+  it("the first sub-key turns true into an object, or adds the object", () => {
+    expect(setBeamCrackle(BARE, 0, "count", 6)).toBe(`c.visual("thematic:beam", { style: "cylinder", crackle: { count: 6 } });`);
+    expect(setBeamCrackle(`c.visual("thematic:beam", { style: "cylinder" });`, 0, "size", [0.02, 0.06])).toBe(`c.visual("thematic:beam", { style: "cylinder", crackle: { size: [0.02, 0.06] } });`);
+    expect(setBeamCrackle(`c.visual("thematic:beam");`, 0, "alpha", 0.5)).toBe(`c.visual("thematic:beam", { crackle: { alpha: 0.5 } });`);
+    expect(setBeamCrackle(`c.visual("thematic:beam", { crackle: false });`, 0, "alpha", 0.5)).toBe(`c.visual("thematic:beam", { crackle: { alpha: 0.5 } });`);
+  });
+  it("edits inside the object touch only that key", () => {
+    expect(setBeamCrackle(OBJ, 0, "count", 9)).toBe(OBJ.replace("count: 6", "count: 9"));
+    expect(setBeamCrackle(OBJ, 0, "spread", 0.2)).toBe(OBJ.replace(`["#101010"] }`, `["#101010"], spread: 0.2 }`));
+    expect(setBeamCrackle(OBJ, 0, "colors", ["#101010", "#FF0000"])).toBe(OBJ.replace(`["#101010"]`, `["#101010", "#FF0000"]`));
+    expect(setBeamCrackle(OBJ, 0, "count", undefined)).toBe(OBJ.replace("count: 6, ", ""));
+  });
+  it("removing the last sub-key leaves crackle: true; an absent key changes nothing", () => {
+    expect(setBeamCrackle(`c.visual("thematic:beam", { crackle: { count: 6 } });`, 0, "count", undefined)).toBe(`c.visual("thematic:beam", { crackle: true });`);
+    expect(setBeamCrackle(BARE, 0, "count", undefined)).toBe(BARE);
+    expect(setBeamCrackle(`c.visual("thematic:beam", { style: "cone" });`, 0, "count", undefined)).toBe(`c.visual("thematic:beam", { style: "cone" });`);
+  });
+  it("multiline objects get the key on its own line; expressions and options variables are left alone", () => {
+    const t = `c.visual("thematic:beam", {\n    crackle: {\n        count: 6,\n        size: 0.05,\n    },\n});`;
+    expect(setBeamCrackle(t, 0, "alpha", 0.5)).toBe(t.replace("size: 0.05,\n", "size: 0.05,\n        alpha: 0.5,\n"));
+    const e = `c.visual("thematic:beam", { crackle: LOOK });`;
+    expect(setBeamCrackle(e, 0, "count", 2)).toBe(e);
+    expect(setBeamCrackle(`c.visual("thematic:beam", OPTS);`, 0, "count", 2)).toBe(`c.visual("thematic:beam", OPTS);`);
+  });
+  it("targets the n-th beam visual", () => {
+    const two = `c.visual("thematic:beam", { crackle: true });\nc.visual("thematic:beam", { crackle: true });`;
+    expect(setBeamCrackle(two, 1, "count", 2)).toBe(`c.visual("thematic:beam", { crackle: true });\nc.visual("thematic:beam", { crackle: { count: 2 } });`);
   });
 });
 
