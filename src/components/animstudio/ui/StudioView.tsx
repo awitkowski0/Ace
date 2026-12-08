@@ -29,6 +29,8 @@ import { EditLeft, LeftColumn } from "./LeftColumn";
 import { fs } from "../../../lib/ipc";
 import { PauseI, PlayI } from "./icons";
 import { clearActiveStudio, setActiveStudio } from "./active";
+import { followArmorPrefs, keepSelectionAnimatable } from "./armor";
+import { FirstPerson } from "./viewport/FirstPerson";
 import "./studio.css";
 
 type Props = { doc: EditorDoc; groupId: string; text: string; sync: boolean };
@@ -238,6 +240,10 @@ export default function StudioView({ doc, groupId, text }: Props) {
     root.current?.focus({ preventScroll: true });
   };
 
+  const armor = kind === "animation" && isArmorAnimationPath(path);
+  useEffect(() => (armor ? followArmorPrefs(handle.api) : undefined), [handle, armor]);
+  useEffect(() => (armor ? keepSelectionAnimatable(handle.api, extRig ?? player) : undefined), [handle, armor, extRig, player]);
+
   const animUi = s.mode !== "edit" && kind !== "geo";
   const editUi = !animUi && kind !== "animation" && s.mode === "edit";
   const showDock = !!animUi;
@@ -261,7 +267,7 @@ export default function StudioView({ doc, groupId, text }: Props) {
             <Toolbar {...tb} />
             <PanelGroup direction="vertical" autoSaveId={showDock ? "animstudio.v.dock" : "animstudio.v"}>
               <Panel id="viewport" order={1} minSize={25} className="as-panel">
-                <Viewport handle={handle} onReady={setEngine}><ExtTransport />{s.mode === "pose" && s.doc && s.doc.kind !== "geo" && <BreakdownPanel />}</Viewport>
+                <Viewport handle={handle} onReady={setEngine}><ExtTransport />{s.mode === "pose" && s.doc && s.doc.kind !== "geo" && <BreakdownPanel />}{armor && engine && <FirstPerson engine={engine} host={host} rig={extRig ?? player} />}</Viewport>
               </Panel>
               {showDock && <PanelResizeHandle className="as-handle h" />}
               {showDock && (

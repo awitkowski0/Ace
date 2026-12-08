@@ -6,13 +6,13 @@
 import type * as T from "three";
 import {
   addKeyframe, offsetKeys, getAnimation, samplePose, spinPreview, aimAngles, animLength, mirrorBoneName, AIMED_BONE,
-  LIMB_DRIVER_BONES, type AimKind, type Animation, type ChannelName, type Doc, type NumVec3, type Pose, type RefImage,
+  LIMB_DRIVER_BONES, LEG_BOOT, HELD_ITEM_BONE, nearestEuler, type AimKind, type Animation, type ChannelName, type Doc, type NumVec3, type Pose, type RefImage,
 } from "../../core";
 import type { StudioApi, StudioState, ViewName } from "../state";
 import type { ViewportApi } from "../studios";
-import { playerRigModel, rigFromDoc, rigTree, type RCube, type RigModel } from "../model";
+import { limbOnly, playerRigModel, rigFromDoc, rigTree, type RCube, type RigModel } from "../model";
 import type { GeoTexLayer } from "../../core";
-import { areaSelect, pickCube, selValue, topGroups, ofGroups, ofCubes } from "../selection";
+import { areaSelect, boneTarget, pickCube, selValue, topGroups, ofGroups, ofCubes, type Tree } from "../selection";
 import { moveBoneTree, cmdSetBone, cmdSetCube } from "../ops";
 import { RigView, cubeGeometry, sceneVec, type LineKit } from "./rigView";
 import { loadImage } from "../resolve";
@@ -52,10 +52,16 @@ interface FaceDrag {
   last: Array<{ size: NumVec3; origin: NumVec3 }>;
 }
 interface Gesture {
-  kind: "orbit" | "pan" | "zoom" | "area" | "click";
+  kind: "orbit" | "pan" | "zoom" | "area" | "click" | "part";
   x0: number; y0: number; x: number; y: number;
   moved: boolean;
   add: boolean; toggle: boolean; group: boolean;
+  part?: PartDrag;
+}
+/** Animate / Pose: a selected part pulled directly; the grabbed point follows the pointer on a plane facing the camera */
+interface PartDrag {
+  target: { obj: T.Object3D; kind: DragKind; bone: string };
+  plane: T.Plane; grab: T.Vector3; pivot: T.Vector3; world: T.Quaternion; parent: T.Quaternion; start: T.Vector3;
 }
 
 export interface CamInfo {
@@ -120,6 +126,13 @@ export class ViewportEngine implements ViewportApi {
   private ro?: ResizeObserver;
   private lines: LineKit;
   private lastCamKey = "";
+  private treeMemo: { key: unknown[]; tree: Tree; limbs: boolean } | null = null;
+  /** where the pointer went down on a gizmo handle (a click there without a drag selects what is under it) */
+  private gizmoDown: { x: number; y: number } | null = null;
+  private hoverRaf = 0;
+  /** the rotate gizmo's free-rotation ball (picker + helper), off in Animate / Pose: it covered the joint and the part can be pulled directly */
+  private freeBall: { mesh: T.Object3D; parent: T.Object3D }[] = [];
+  private frameSubs = new Set<() => void>();
   private cons!: ConstraintsRuntime; // == constraints hook ==
 
   private constructor(private THREE: TH, host: HTMLElement, private api: StudioApi, private tcMod: typeof import("three/examples/jsm/controls/TransformControls.js"), lines: LineKit) {
@@ -185,12 +198,16 @@ export class ViewportEngine implements ViewportApi {
       const hex = m.color.getHex();
       if (hex === 0xffff00 || hex === 0x787878) { m.color.setHex(BB.accent); (m as unknown as { _color?: T.Color })._color?.setHex(BB.accent); }
     });
+    for (const set of ["picker", "gizmo"] as const) {
+      const g = (tc as unknown as { _gizmo?: Record<string, Record<string, T.Object3D>> })._gizmo?.[set]?.rotate;
+      for (const o of g ? [...g.children] : []) if (o.name === "XYZE") this.freeBall.push({ mesh: o, parent: g! });
+    }
     tc.addEventListener("change", () => this.request());
     tc.addEventListener("dragging-changed", (e) => {
       const on = (e as unknown as { value: boolean }).value;
       if (on) this.beginDrag(); else this.endDrag();
     });
-    tc.addEventListener("objectChange", () => { this.onObjectChange(); this.consLive(); }); // == constraints hook ==
+    tc.addEventListener("objectChange", () => { this.onObjectChange(); this.consLive(); this.followBoots(); }); // == constraints hook ==
     this.faces = new FaceHandles(THREE);
     // == constraints hook ==
     this.cons = new ConstraintsRuntime(THREE, { scene: this.scene, dom: this.dom, api: this.api, rig: () => this.rig, rigModel: () => this.rig.rig, camera: () => this.cam.camera, request: () => this.request(), isVisible: (m) => this.isVisible(m) });
@@ -216,6 +233,7 @@ export class ViewportEngine implements ViewportApi {
   dispose() {
     this.dead = true;
     cancelAnimationFrame(this.raf);
+    cancelAnimationFrame(this.hoverRaf);
     this.unsub();
     this.cleanups.forEach((f) => f());
     this.ro?.disconnect();
@@ -252,6 +270,21 @@ export class ViewportEngine implements ViewportApi {
       const r = this.renderer.info.render;
       perfDraw(r.calls, r.triangles);
     }
+    this.frameSubs.forEach((f) => f());
+  }
+  /** after every drawn frame (the first-person inset follows the pose, gizmo drags included) */
+  subscribeFrame(f: () => void): () => void { this.frameSubs.add(f); return () => this.frameSubs.delete(f); }
+  /** values of the bones a running drag is moving (not in the store until release), else null */
+  livePose(): Pose | null {
+    const d = this.drag;
+    if (!d || !d.kind.startsWith("key-") || !this.target) return null;
+    const channel = channelOf(d.kind);
+    const out: Pose = {};
+    for (const x of [{ bone: d.bone, obj: this.target.obj }, ...d.extras]) {
+      const v = this.keyValue(channel, x.bone, x.obj.rotation, x.obj.position, x.obj.scale);
+      if (v) out[x.bone] = { [channel]: v };
+    }
+    return out;
   }
   /** render now (QA screenshots / tests that need the frame to exist) */
   render() { this.request(); }
@@ -318,6 +351,17 @@ export class ViewportEngine implements ViewportApi {
     return this.externalRig ?? (s.doc ? (this.rigModel = this.rigModel?.source === "player" ? this.rigModel : playerRigModel()) : null);
   }
 
+  /** group queries of the rig on screen; armor clips in Animate / Pose resolve clicks to the bone the game animates */
+  private tree(s: StudioState): Tree {
+    const key = [this.rig.rig, s.doc, s.anim, s.mode, s.allBones];
+    if (!this.treeMemo || key.some((k, i) => k !== this.treeMemo!.key[i])) {
+      const limbs = limbOnly(s);
+      this.treeMemo = { key, tree: rigTree(this.rig.rig, limbs), limbs: !!limbs };
+    }
+    return this.treeMemo.tree;
+  }
+  private limbs(s: StudioState): boolean { this.tree(s); return this.treeMemo!.limbs; }
+
   private animSource(s: StudioState): { anim: Animation; doc: Doc } | null {
     if (s.doc && s.doc.kind !== "geo" && s.mode !== "edit" && s.anim) {
       const a = getAnimation(s.doc, s.anim);
@@ -356,10 +400,10 @@ export class ViewportEngine implements ViewportApi {
     } else if (rm) void this.loadTextures(rm, false);
     const solid = s.viewMode === "solid";
     this.rig.setStyle({ wire: s.wire, xray: s.xray, solid });
-    this.rig.setHidden(s.hidden);
+    this.rig.setHidden(this.limbs(s) ? s.hidden.flatMap((b) => (LEG_BOOT[b] ? [b, LEG_BOOT[b]] : [b])) : s.hidden);
     const cubes = s.mode === "edit" ? selectedCubes(s) : [];
     // a cube selection outlines the cubes only; a group selection outlines every cube inside the groups (and their child groups)
-    const tree = rigTree(rm);
+    const tree = this.tree(s);
     const groupCubes = s.mode === "edit" && cubes.length ? [] : s.bones.flatMap((b) => tree.cubesUnder(b));
     this.rig.setSelection(s.mode === "edit" && cubes.length ? [] : s.bones, cubes, s.tool === "pivot", groupCubes);
     this.setReference(s.reference);
@@ -415,6 +459,11 @@ export class ViewportEngine implements ViewportApi {
     } else {
       this.rig.setGhostBones([]);
       if (s.previewPose) pose = s.previewPose;
+    }
+    if (pose && this.limbs(s)) {
+      // boots copy their legs in game, whatever the clip keys on them (core/rig.ts LEG_BOOT)
+      pose = { ...pose };
+      for (const [leg, boot] of Object.entries(LEG_BOOT)) if (this.bootFollows(leg)) { if (pose[leg]) pose[boot] = pose[leg]; else delete pose[boot]; }
     }
     this.poseNow = pose ?? {};
     this.rig.setPose(pose);
@@ -672,6 +721,9 @@ export class ViewportEngine implements ViewportApi {
     // an aimed limb's pitch and yaw are code-driven in game: its rotate gizmo only offers roll
     const info = s.anim ? s.clipInfo[s.anim] : undefined;
     const rollOnly = !!t && t.kind === "key-rotation" && !!info && info.kind !== "drawn" && info.aimed.some((a) => AIMED_BONE[a] === t.bone);
+    const anim = s.mode !== "edit";
+    this.tc.setSize(anim ? 1 : 0.7);
+    for (const b of this.freeBall) if (anim === (b.mesh.parent === b.parent)) { if (anim) b.parent.remove(b.mesh); else b.parent.add(b.mesh); }
     this.tc.showX = !rollOnly;
     this.tc.showY = !rollOnly;
     this.tc.showZ = true;
@@ -692,8 +744,10 @@ export class ViewportEngine implements ViewportApi {
   private pickTarget(s: StudioState): { obj: T.Object3D; kind: DragKind; bone: string; index?: number } | null {
     const tool = s.tool;
     if (!s.doc) return null;
-    const tops = s.mode === "edit" && !s.cube ? topGroups(s.bones, rigTree(this.rigModel)) : s.bones;
-    const bone = s.cube?.bone ?? tops[0];
+    const tree = this.tree(s);
+    const tops = s.mode === "edit" && !s.cube ? topGroups(s.bones, tree) : s.bones;
+    const raw = s.cube?.bone ?? tops[0];
+    const bone = raw && s.mode !== "edit" && this.rig.boneRest(raw) ? boneTarget(tree, raw) : raw;
     if (!bone || s.locked.includes(bone) || s.hidden.includes(bone)) return null;
     const node = this.rig.boneRest(bone);
     if (!node) return null;
@@ -727,6 +781,8 @@ export class ViewportEngine implements ViewportApi {
     }
     // animate / pose: keys on the selected bone
     if (s.doc.kind === "geo" || !s.anim || tool === "pivot") return null;
+    // the game reads the held item's rotation and nothing else (HeldItemTurn.java:57)
+    if (bone === HELD_ITEM_BONE && this.limbs(s)) return { obj: node.group, kind: "key-rotation", bone };
     if (tool === "move") return { obj: node.group, kind: "key-position", bone };
     if (tool === "rotate") return { obj: node.group, kind: "key-rotation", bone };
     return { obj: node.group, kind: "key-scale", bone };
@@ -744,7 +800,7 @@ export class ViewportEngine implements ViewportApi {
         if (m) out.push(mk(m, c.bone, c.index));
       }
     } else if (t.kind === "bone-move" || t.kind === "bone-rotate") {
-      for (const b of topGroups(s.bones, rigTree(this.rigModel))) {
+      for (const b of topGroups(s.bones, this.tree(s))) {
         if (b === t.bone || s.locked.includes(b)) continue;
         const g = this.rig.boneGroup(b);
         if (g) out.push(mk(g, b));
@@ -803,13 +859,31 @@ export class ViewportEngine implements ViewportApi {
     }
   }
 
+  private bootFollows(leg: string): boolean { const b = this.rig.boneRest(LEG_BOOT[leg])?.bone; return !!b && b.parent !== leg && !!this.rig.boneRest(leg); }
+  /** live drag of a leg: its boot goes with it, as the sampled pose does (applyPose) */
+  private followBoots() {
+    if (!this.drag?.kind.startsWith("key-") || !this.limbs(this.api.store.get())) return;
+    for (const leg of Object.keys(LEG_BOOT)) {
+      if (!this.bootFollows(leg)) continue;
+      const l = this.rig.boneRest(leg)!, b = this.rig.boneRest(LEG_BOOT[leg])!, g = l.group;
+      b.group.position.copy(b.restPos).add(g.position).sub(l.restPos);
+      b.group.rotation.set(b.restRot.x + g.rotation.x - l.restRot.x, b.restRot.y + g.rotation.y - l.restRot.y, b.restRot.z + g.rotation.z - l.restRot.z);
+      b.group.scale.copy(g.scale);
+    }
+  }
+
   private endDrag() {
     const d = this.drag;
     const t = this.target;
     this.drag = null;
     if (!d || !t) return;
+    const down = this.gizmoDown;
+    this.gizmoDown = null;
+    // Animate / Pose: a click on a gizmo handle is not an edit; it selects the part behind the handle
+    const still = d.kind.startsWith("key-") && t.obj.position.equals(d.pos) && t.obj.rotation.equals(d.rot) && t.obj.scale.equals(d.scale);
     try {
-      if (this.cancelled) {
+      if (still) { if (down && !this.cancelled && this.pickAt(down.x, down.y)) this.pick(down.x, down.y); }
+      else if (this.cancelled) {
         t.obj.position.copy(d.pos); t.obj.rotation.copy(d.rot); t.obj.scale.copy(d.scale);
         for (const e of d.extras) { e.obj.position.copy(e.pos); e.obj.rotation.copy(e.rot); const sc = (e as unknown as { scale?: T.Vector3 }).scale; if (sc) e.obj.scale.copy(sc); }
       } else this.commitDrag(d, t.obj);
@@ -892,14 +966,8 @@ export class ViewportEngine implements ViewportApi {
       case "key-position":
       case "key-scale": {
         if (!s.anim) break;
-        const channel: ChannelName = d.kind === "key-rotation" ? "rotation" : d.kind === "key-position" ? "position" : "scale";
-        const valueOf = (bone: string, eul: T.Euler, pos: T.Vector3, sc: T.Vector3): NumVec3 | null => {
-          const node = this.rig.boneRest(bone);
-          if (!node) return null;
-          if (channel === "rotation") return rnd3([-(eul.x - node.restRot.x) * R2D, -(eul.y - node.restRot.y) * R2D, (eul.z - node.restRot.z) * R2D], 2);
-          if (channel === "position") return rnd3([-(pos.x - node.restPos.x), pos.y - node.restPos.y, pos.z - node.restPos.z], 3);
-          return rnd3([sc.x, sc.y, sc.z], 3);
-        };
+        const channel = channelOf(d.kind);
+        const valueOf = (bone: string, eul: T.Euler, pos: T.Vector3, sc: T.Vector3) => this.keyValue(channel, bone, eul, pos, sc);
         // every dragged bone: the primary plus the other selected bones that followed it
         const dragged = [
           { bone: d.bone, pre: valueOf(d.bone, d.rot, d.pos, d.scale), post: valueOf(d.bone, o.rotation, o.position, o.scale) },
@@ -910,6 +978,11 @@ export class ViewportEngine implements ViewportApi {
         ].filter((x): x is { bone: string; pre: NumVec3; post: NumVec3 } => !!x.pre && !!x.post);
         if (s.autoKey) dragged.push(...this.cons.extraKeyed(s, channel, dragged.map((x) => x.bone))); // == constraints hook == "Key constrained bones"
         if (!dragged.length) break;
+        // a clip that also keys the boot keeps it in step with its leg: such keys win over the copy where the suit plays the clip itself
+        if (this.limbs(s)) {
+          const bones = getAnimation(doc, s.anim)?.bones;
+          for (const x of [...dragged]) { const boot = LEG_BOOT[x.bone]; if (boot && bones?.get(boot)?.[channel] && !dragged.some((y) => y.bone === boot)) dragged.push({ ...x, bone: boot }); }
+        }
         const time = rnd(s.snapTicks ? Math.round(s.time / 0.05) * 0.05 : s.time);
         if (!s.autoKey) {
           const pp = { ...(s.previewPose ?? {}) };
@@ -938,6 +1011,81 @@ export class ViewportEngine implements ViewportApi {
         break;
       }
     }
+  }
+
+  /** a bone's current transform as the clip would store it */
+  private keyValue(channel: ChannelName, bone: string, eul: T.Euler, pos: T.Vector3, sc: T.Vector3): NumVec3 | null {
+    const node = this.rig.boneRest(bone);
+    if (!node) return null;
+    if (channel === "rotation") return rnd3([-(eul.x - node.restRot.x) * R2D, -(eul.y - node.restRot.y) * R2D, (eul.z - node.restRot.z) * R2D], 2);
+    if (channel === "position") return rnd3([-(pos.x - node.restPos.x), pos.y - node.restPos.y, pos.z - node.restPos.z], 3);
+    return rnd3([sc.x, sc.y, sc.z], 3);
+  }
+
+  // ---------------------------------------------------------------- pulling a part directly (Animate / Pose)
+
+  /** what a press on the model would pull: only a part that is already selected, so dragging anywhere else still orbits */
+  private partUnder(x: number, y: number): PartDrag | null {
+    const { THREE } = this;
+    const s = this.api.store.get();
+    if (s.mode === "edit" || this.rollOnly || !this.target?.kind.startsWith("key-") || this.target.kind === "key-scale") return null;
+    const hit = this.pickAt(x, y);
+    const bone = hit && boneTarget(this.tree(s), hit.object.userData.bone as string);
+    if (!hit || !bone || !s.bones.includes(bone)) return null;
+    const obj = this.rig.boneGroup(bone);
+    if (!obj?.parent) return null;
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(this.cam.camera.getWorldDirection(new THREE.Vector3()), hit.point);
+    const kind: DragKind = bone === HELD_ITEM_BONE && this.limbs(s) ? "key-rotation" : this.target.kind;
+    return {
+      target: { obj, kind, bone }, plane, grab: hit.point.clone(), pivot: obj.getWorldPosition(new THREE.Vector3()),
+      world: obj.getWorldQuaternion(new THREE.Quaternion()), parent: obj.parent.getWorldQuaternion(new THREE.Quaternion()), start: obj.position.clone(),
+    };
+  }
+  private movePart(p: PartDrag, e: PointerEvent) {
+    const { THREE } = this;
+    if (this.cancelled) return;
+    if (!this.drag) { this.target = p.target; this.beginDrag(); }
+    const at = this.rayAt(e.clientX, e.clientY).ray.intersectPlane(p.plane, new THREE.Vector3());
+    const node = this.rig.boneRest(p.target.bone);
+    if (!at || !node) return;
+    const snap = this.api.store.get().snap;
+    const step = (v: number, st: number) => (snap ? Math.round(v / st) * st : v);
+    const inv = p.parent.clone().invert();
+    const o = p.target.obj;
+    if (p.target.kind === "key-position") {
+      const st = moveStep(this.shift, this.ctrl);
+      const d = at.sub(p.grab).applyQuaternion(inv);
+      o.position.set(p.start.x + step(d.x, st), p.start.y + step(d.y, st), p.start.z + step(d.z, st));
+    } else {
+      const a = p.grab.clone().sub(p.pivot), b = at.sub(p.pivot);
+      if (a.length() < 0.5 || b.length() < 0.5) return;
+      const q = inv.multiply(new THREE.Quaternion().setFromUnitVectors(a.normalize(), b.normalize())).multiply(p.world);
+      // the angles nearest the last ones, so the key never jumps a turn
+      const r = o.rotation;
+      const eul = nearestEuler([q.x, q.y, q.z, q.w], [r.x * R2D, r.y * R2D, r.z * R2D]);
+      const st = this.ctrl ? 0.25 : 1;
+      const ax = (v: number, rest: number) => rest + step(v - rest * R2D, st) * D2R;
+      r.set(ax(eul[0], node.restRot.x), ax(eul[1], node.restRot.y), ax(eul[2], node.restRot.z), "ZYX");
+    }
+    this.onObjectChange();
+    this.consLive();
+    this.followBoots();
+    this.request();
+  }
+
+  /** tint what a click would select */
+  private hoverPart(e: PointerEvent | null) {
+    cancelAnimationFrame(this.hoverRaf);
+    this.hoverRaf = requestAnimationFrame(() => {
+      if (this.dead) return;
+      const s = this.api.store.get();
+      const on = e && s.mode !== "edit" && !s.playing && !s.cons.pick && !this.gesture && !this.drag && !this.adrag && !(this.target && this.tc.axis);
+      const r = this.dom.getBoundingClientRect();
+      const hit = on ? this.pickAt(e.clientX - r.left, e.clientY - r.top) : null;
+      const bone = hit ? boneTarget(this.tree(s), hit.object.userData.bone as string) : undefined;
+      if (s.mode !== "edit") this.dom.style.cursor = !bone ? "" : s.bones.includes(bone) && this.target && this.target.kind !== "key-scale" && !this.rollOnly ? "grab" : "pointer";
+      if (this.rig.setHover(bone ? this.tree(s).cubesUnder(bone) : [])) this.request();
+    });
   }
 
   // ---------------------------------------------------------------- face-drag resize (Blockbench Resize tool)
@@ -1045,7 +1193,7 @@ export class ViewportEngine implements ViewportApi {
     const onDown = (e: PointerEvent) => {
       this.modsFrom(e);
       this.applySnap();
-      if (this.tc.dragging) { this.dragged = true; return; }
+      if (this.tc.dragging) { const b = dom.getBoundingClientRect(); this.gizmoDown = { x: e.clientX - b.left, y: e.clientY - b.top }; this.dragged = true; return; }
       if (this.cons.pointerDown(e)) return; // == constraints hook == link / pin point picking
       if (e.button === 0 && this.hitAnchor(e.clientX, e.clientY)) { e.preventDefault(); this.startAnchorDrag(e); return; }
       if (e.button === 0 && this.fdrag === null) {
@@ -1062,8 +1210,11 @@ export class ViewportEngine implements ViewportApi {
         const s = this.api.store.get();
         // Blockbench: a press that hits geometry in Edit mode selects instead of orbiting
         if (s.mode === "edit" && this.pickAt(x, y)) { this.pick(x, y, false, e.altKey); this.dragged = true; return; }
-        g.kind = "orbit";
+        g.part = this.partUnder(x, y) ?? undefined;
+        g.kind = g.part ? "part" : "orbit";
+        this.cancelled = false;
       } else return;
+      if (g.kind !== "part") this.hoverPart(null);
       this.gesture = g;
       this.capture(e);
       window.addEventListener("pointermove", onMove);
@@ -1081,7 +1232,8 @@ export class ViewportEngine implements ViewportApi {
       g.x = x; g.y = y;
       if (!g.moved && Math.hypot(x - g.x0, y - g.y0) > 3) g.moved = true;
       if (!g.moved) return;
-      if (g.kind === "orbit") this.cam.rotate(dx, dy);
+      if (g.kind === "part") { dom.style.cursor = "grabbing"; this.movePart(g.part!, e); }
+      else if (g.kind === "orbit") this.cam.rotate(dx, dy);
       else if (g.kind === "pan") this.cam.pan(dx, dy);
       else if (g.kind === "zoom") this.cam.dolly(Math.exp(dy * 0.005 * this.cam.zoomSpeed));
       else if (g.kind === "area") this.drawArea(g);
@@ -1097,7 +1249,8 @@ export class ViewportEngine implements ViewportApi {
       this.gesture = null;
       if (!g) return;
       if (g.kind === "area") { this.finishArea(g); return; }
-      if (!g.moved && (g.kind === "orbit" || g.kind === "click" || g.kind === "zoom") && e.button === 0) this.pick(g.x0, g.y0, e.ctrlKey || e.metaKey, e.altKey, e.shiftKey);
+      if (g.kind === "part" && this.drag) { this.endDrag(); this.hoverPart(e); return; }
+      if (!g.moved && (g.kind === "orbit" || g.kind === "part" || g.kind === "click" || g.kind === "zoom") && e.button === 0) this.pick(g.x0, g.y0, e.ctrlKey || e.metaKey, e.altKey, e.shiftKey);
     };
     // face-drag moves arrive without a gesture
     const onFaceMove = (e: PointerEvent) => { if (this.adrag) this.moveAnchorDrag(e); else if (this.fdrag) this.moveFaceDrag(e); };
@@ -1108,6 +1261,17 @@ export class ViewportEngine implements ViewportApi {
       if (this.tc.dragging || this.fdrag || this.gesture) return;
       const hit = this.faces.hit(this.rayAt(e.clientX, e.clientY));
       if (this.faces.setHover(hit)) { dom.style.cursor = hit ? "pointer" : ""; this.request(); }
+      this.hoverPart(e);
+    };
+    const onLeave = () => this.hoverPart(null);
+    /** double-click a selected part: Move <-> Rotate */
+    const onDbl = (e: MouseEvent) => {
+      const s = this.api.store.get();
+      if (s.mode === "edit" || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      const r = dom.getBoundingClientRect();
+      const hit = this.pickAt(e.clientX - r.left, e.clientY - r.top);
+      const bone = hit && boneTarget(this.tree(s), hit.object.userData.bone as string);
+      if (bone && s.bones.includes(bone)) this.api.store.set({ tool: s.tool === "rotate" ? "move" : "rotate" });
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
@@ -1122,6 +1286,8 @@ export class ViewportEngine implements ViewportApi {
     const ku = (e: KeyboardEvent) => { this.modsFrom(e); this.applySnap(); };
     dom.addEventListener("pointerdown", onDown);
     dom.addEventListener("pointermove", onHover);
+    dom.addEventListener("pointerleave", onLeave);
+    dom.addEventListener("dblclick", onDbl);
     window.addEventListener("pointermove", onFaceMove);
     window.addEventListener("pointerup", onFaceUp);
     dom.addEventListener("wheel", onWheel, { passive: false });
@@ -1130,6 +1296,7 @@ export class ViewportEngine implements ViewportApi {
     window.addEventListener("keyup", ku, true);
     this.cleanups.push(() => {
       dom.removeEventListener("pointerdown", onDown); dom.removeEventListener("pointermove", onHover);
+      dom.removeEventListener("pointerleave", onLeave); dom.removeEventListener("dblclick", onDbl);
       window.removeEventListener("pointermove", onFaceMove); window.removeEventListener("pointerup", onFaceUp);
       window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); window.removeEventListener("pointercancel", onUp);
       dom.removeEventListener("wheel", onWheel); dom.removeEventListener("contextmenu", onCtx);
@@ -1159,6 +1326,7 @@ export class ViewportEngine implements ViewportApi {
     if (d && this.target) {
       this.target.obj.position.copy(d.pos); this.target.obj.rotation.copy(d.rot); this.target.obj.scale.copy(d.scale);
       for (const e of d.extras) { e.obj.position.copy(e.pos); e.obj.rotation.copy(e.rot); }
+      this.followBoots();
       this.request();
     }
   }
@@ -1195,7 +1363,7 @@ export class ViewportEngine implements ViewportApi {
       if (px >= x1 && px <= x2 && py >= y1 && py <= y2 && c.z < 1) { hit.push({ bone, index: m.userData.index as number }); seenBones.add(bone); }
     }
     void seenBones;
-    const next = areaSelect(selValue(s), hit, g.add, rigTree(this.rigModel), s.mode === "edit");
+    const next = areaSelect(selValue(s), hit, g.add, this.tree(s), s.mode === "edit");
     this.api.store.set({ bones: next.bones, cube: next.cube, cubes: next.cubes });
   }
 
@@ -1234,7 +1402,7 @@ export class ViewportEngine implements ViewportApi {
       if (!add && !group) this.api.store.set({ bones: [], cube: null, cubes: [], keys: [] });
       return null;
     }
-    const next = pickCube(selValue(s), res.cube, { meta: add, shift: group }, rigTree(this.rigModel), s.mode === "edit");
+    const next = pickCube(selValue(s), res.cube, { meta: add, shift: group }, this.tree(s), s.mode === "edit");
     this.api.store.set({ bones: next.bones, cube: next.cube, cubes: next.cubes });
     return res;
   }
@@ -1395,6 +1563,7 @@ export class ViewportEngine implements ViewportApi {
     }
     this.onObjectChange();
     this.consLive(); // == constraints hook == (live follow while the drag is still open; `probe` reads it in QA)
+    this.followBoots();
     probe?.();
     this.endDrag();
     return true;
@@ -1446,6 +1615,8 @@ export class ViewportEngine implements ViewportApi {
     };
   }
 }
+
+const channelOf = (k: DragKind): ChannelName => (k === "key-rotation" ? "rotation" : k === "key-position" ? "position" : "scale");
 
 /** true when `a` -> `b` changed nothing but the playhead (time / stride distance) */
 function playheadOnly(a: StudioState, b: StudioState): boolean {

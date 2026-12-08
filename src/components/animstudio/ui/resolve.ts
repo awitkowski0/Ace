@@ -81,7 +81,7 @@ export async function loadImage(host: string, path: string): Promise<HTMLImageEl
 
 // ---- remembered preview model per animation file: app data (ui prefs), never the repo
 const PREF = "animstudio";
-interface Prefs { previewModel?: Record<string, string>; layout?: Record<string, number[]>; projectModel?: Record<string, string>; geoTextures?: Record<string, GeoTexState> }
+interface Prefs { previewModel?: Record<string, string>; layout?: Record<string, number[]>; projectModel?: Record<string, string>; geoTextures?: Record<string, GeoTexState>; allBones?: boolean; firstPerson?: { on: boolean; width: number } }
 let cache: Prefs | null = null;
 async function load(): Promise<Prefs> {
   if (cache) return cache;
@@ -98,6 +98,17 @@ export async function setPreviewModel(animPath: string, geoPath: string | null) 
   const p = await load();
   p.previewModel = { ...p.previewModel };
   if (geoPath) p.previewModel[animPath] = geoPath; else delete p.previewModel[animPath];
+  await invoke("ui_pref_set", { name: PREF, value: JSON.stringify(p) }).catch(() => {});
+}
+
+// ---- armor-clip view settings, shared by every armor clip
+export async function getArmorPrefs(): Promise<Pick<Prefs, "allBones" | "firstPerson">> {
+  const { allBones, firstPerson } = await load();
+  return { allBones, firstPerson };
+}
+export async function setArmorPrefs(patch: Pick<Prefs, "allBones" | "firstPerson">): Promise<void> {
+  const p = await load();
+  Object.assign(p, patch);
   await invoke("ui_pref_set", { name: PREF, value: JSON.stringify(p) }).catch(() => {});
 }
 

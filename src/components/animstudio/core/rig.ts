@@ -67,6 +67,37 @@ export function canonicalizePose(p: Pose): Pose {
   return out;
 }
 
+// ---------------------------------------------------------------- what an armor clip can move
+
+/** The held item's hinge: the game reads this bone's ROTATION and nothing else below the arm (client/appearance/HeldItemTurn.java:57). */
+export const HELD_ITEM_BONE = "heldItem";
+/** A boot copies its leg (model/client/armor/ArmorTransforms.java:56,62; suit clips: registries/armors/armor/client/BootClips.java:80). */
+export const BOOT_LEG: Readonly<Record<string, string>> = { armorRightBoot: "armorRightLeg", armorLeftBoot: "armorLeftLeg" };
+export const LEG_BOOT: Readonly<Record<string, string>> = { armorRightLeg: "armorRightBoot", armorLeftLeg: "armorLeftBoot" };
+
+export interface BoneLookup {
+  has(bone: string): boolean;
+  parentOf(bone: string): string | undefined;
+}
+
+/**
+ * The bone an armor clip would move when `bone` is clicked: the nearest ancestor (or itself) that is one of the six limbs, the held
+ * item, or already has keys in the open clip (Hawkman's wings); a boot means its leg. undefined = nothing above it is animated.
+ */
+export function animatableBone(bone: string, rig: BoneLookup, keyed?: ReadonlySet<string>): string | undefined {
+  for (let b: string | undefined = bone, n = 0; b && n < 1000; b = rig.parentOf(b), n++) {
+    const leg = BOOT_LEG[b];
+    if (leg) {
+      if (rig.has(leg)) return leg;
+      return b;
+    }
+    if (RIG_BONE_NAMES.includes(b) || b === HELD_ITEM_BONE || keyed?.has(b)) return b;
+    // bipedX stands in for armorX only when the model has no armorX of its own
+    if (isArmorBone(b) && !rig.has(canonicalBone(b))) return b;
+  }
+  return undefined;
+}
+
 // ---------------------------------------------------------------- kinematics
 
 /** Rotation of a bone pose as a quaternion (file degrees, ZYX). */

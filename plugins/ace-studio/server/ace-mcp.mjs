@@ -39219,6 +39219,9 @@ function positionUse(a) {
 var SHOULDER_BEHIND = 150 * D2R3;
 var SHOULDER_ACROSS = 40 * D2R3;
 
+// src/components/animstudio/core/firstperson.ts
+var D2R4 = Math.PI / 180;
+
 // src/components/animstudio/core/spidey/poseSet.ts
 var str = (v) => typeof v === "string" ? v : void 0;
 function parsePoseSet(text3, name = "", path) {

@@ -14,6 +14,7 @@ export * from "./breakdown";
 export * from "./noise";
 export * from "./rig";
 export * from "./trick";
+export * from "./firstperson";
 export * from "./spidey/game";
 export * from "./spidey/poseSet";
 export * from "./spidey/discovery";

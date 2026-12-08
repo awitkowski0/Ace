@@ -8,7 +8,8 @@ import { getAnimation } from "../core";
 import { showContextMenu } from "../../shell/contextMenu";
 import { runAction } from "../../../actions/registry";
 import { useStudio, useStudioPick } from "./state";
-import { boneTree, rigTree, type RigModel, type TreeBone } from "./model";
+import { boneTree, limbOnly, limbTree, rigTree, type RigModel, type TreeBone } from "./model";
+import { setAllBones } from "./armor";
 import { clickRow, selValue, topGroups, type RowRef } from "./selection";
 import { FLAG_NAMES, bbFlagMap, canEditDoc, flagValue, opAddBone, opAddCube, opMoveCube, opRenameBone, opReparent, opReparentMany, opToggleFlag, type FlagName } from "./ops";
 import { BoneIcon, ChevronD, ChevronR, CubeIcon, EyeIcon, LockIcon, PlusIcon, SearchI, TrashIcon, CopyIcon } from "./icons";
@@ -34,7 +35,7 @@ const ROW_H = 24, ROW_OVERSCAN = 12, WINDOW_MIN_ROWS = 300;
 export function Outliner({ rig }: { rig: RigModel | null }) {
   perfRender("Outliner");
   const api = useStudio();
-  const s = useStudioPick("mode", "doc", "anim", "bones", "cube", "cubes", "hidden", "locked", "keys");
+  const s = useStudioPick("mode", "doc", "anim", "bones", "cube", "cubes", "hidden", "locked", "keys", "allBones", "path");
   const ui = useToolsUi(api);
   const [q, setQ] = useState("");
   const [drop, setDrop] = useState<string | null>(null);
@@ -58,9 +59,12 @@ export function Outliner({ rig }: { rig: RigModel | null }) {
   };
   const setCollapsed = (fn: (c: Set<string>) => void) => { const n = new Set(collapsed); fn(n); toolsStore(api).set({ collapsed: [...n] }); };
 
+  // armor clips: only the bones the game animates, unless "All bones" is on
+  const limbs = useMemo(() => limbOnly(s), [s.allBones, s.mode, s.path, s.doc, s.anim]); // eslint-disable-line react-hooks/exhaustive-deps
+  const tree = useMemo(() => rigTree(rig, limbs), [rig, limbs]);
   const rows = useMemo<Row[]>(() => {
     if (!rig) return [];
-    const tree = boneTree(rig);
+    const nodes = tree.target ? limbTree(rig, tree.target) : boneTree(rig);
     const needle = q.trim().toLowerCase();
     const match = new Set<string>();
     if (needle) {
@@ -70,7 +74,7 @@ export function Outliner({ rig }: { rig: RigModel | null }) {
         if (hit) match.add(n.bone.name);
         return hit;
       };
-      tree.forEach(rec);
+      nodes.forEach(rec);
     }
     const out: Row[] = [];
     const rec = (n: TreeBone, depth: number) => {
@@ -80,11 +84,11 @@ export function Outliner({ rig }: { rig: RigModel | null }) {
       n.children.forEach((c) => rec(c, depth + 1));
       for (const c of n.bone.cubes) out.push({ t: "cube", bone: n.bone.name, index: c.index, label: c.name ?? `Cube ${c.index + 1}  ${c.size.map((v) => +v.toFixed(2)).join("×")}`, depth: depth + 1 });
     };
-    tree.forEach((n) => rec(n, 0));
+    nodes.forEach((n) => rec(n, 0));
     return out;
-  }, [rig, q, collapsed]);
+  }, [rig, q, collapsed, tree]);
 
-  const tree = useMemo(() => rigTree(rig), [rig]);
+  const boneRows = rows.filter((r) => r.t === "bone").length;
   const rowRefs = useMemo<RowRef[]>(() => rows.map((r) => (r.t === "bone" ? { t: "bone", bone: r.node.bone.name, parent: r.node.bone.parent ?? "" } : { t: "cube", bone: r.bone, index: r.index, parent: r.bone })), [rows]);
   const sel = selValue(s);
   const selCubeKeys = useMemo(() => new Set(sel.cubes.map((c) => `${c.bone}#${c.index}`)), [s.cube, s.cubes]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -238,6 +242,12 @@ export function Outliner({ rig }: { rig: RigModel | null }) {
         );
       })}
       {windowed && to < rows.length && <div style={{ height: (rows.length - to) * ROW_H }} />}
+      {limbs && rig && !q && rig.bones.length > boneRows && (
+        <div className="as-limbnote" data-testid="limb-note">
+          <span>{rig.bones.length - boneRows} more bones move with these: the game does not animate them on their own.</span>
+          <button tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => setAllBones(api, true)}>Show all bones</button>
+        </div>
+      )}
     </div>
   );
 

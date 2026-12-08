@@ -20,10 +20,14 @@ export interface Tree {
   parentOf(bone: string): string | undefined;
   /** is `bone` locked / hidden (cannot be selected from the viewport) */
   blocked?(bone: string): boolean;
+  /** armor clips (Animate / Pose): the bone a click on `bone` means (core animatableBone); undefined = it selects nothing. Absent = every bone is its own */
+  target?(bone: string): string | undefined;
 }
 
 export const same = (a: CubeRef, b: CubeRef) => a.bone === b.bone && a.index === b.index;
 export const keyOf = (c: CubeRef) => `${c.bone}#${c.index}`;
+/** the bone a click in Animate / Pose selects */
+export const boneTarget = (tree: Tree, bone: string): string | undefined => (tree.target ? tree.target(bone) : bone);
 const uniq = <T,>(xs: T[], k: (x: T) => string) => { const seen = new Set<string>(); return xs.filter((x) => { const s = k(x); if (seen.has(s)) return false; seen.add(s); return true; }); };
 
 export const EMPTY: SelValue = { bones: [], cube: null, cubes: [] };
@@ -70,6 +74,11 @@ export function topGroups(bones: readonly string[], tree: Pick<Tree, "parentOf">
  */
 export function clickRow(rows: readonly RowRef[], cur: SelValue, row: RowRef, mods: Mods, tree: Tree, animate = false): SelValue {
   if (row.t === "cube" && animate) return clickRow(rows, cur, { t: "bone", bone: row.bone, parent: tree.parentOf(row.bone) ?? "" }, mods, tree, true);
+  if (animate && tree.target) {
+    const b = tree.target(row.bone);
+    if (!b) return cur;
+    if (b !== row.bone) row = { t: "bone", bone: b, parent: rows.find((r) => r.t === "bone" && r.bone === b)?.parent ?? "" };
+  }
   if (row.t === "bone") {
     const multi = mods.meta || mods.shift;
     if (!multi) return ofGroups([row.bone]);
@@ -132,13 +141,19 @@ export function toggleCube(cur: SelValue, me: CubeRef, tree: Tree): SelValue {
  */
 export function pickCube(cur: SelValue, hit: CubeRef, mods: Mods, tree: Tree, edit = true): SelValue {
   if (!edit) {
-    if (mods.meta) return ofGroups(cur.bones.includes(hit.bone) ? cur.bones.filter((b) => b !== hit.bone) : [...cur.bones, hit.bone]);
+    const bone = boneTarget(tree, hit.bone);
+    if (!bone) return mods.meta || mods.shift ? cur : EMPTY;
+    if (mods.meta) return ofGroups(cur.bones.includes(bone) ? cur.bones.filter((b) => b !== bone) : [...cur.bones, bone]);
     if (mods.shift) {
-      let g = hit.bone;
-      while (cur.bones.includes(g) && tree.parentOf(g)) g = tree.parentOf(g)!;
+      let g: string | undefined = bone;
+      for (let up = tree.parentOf(g); cur.bones.includes(g) && up; up = tree.parentOf(g)) {
+        const t = boneTarget(tree, up);
+        if (!t || t === g) break;
+        g = t;
+      }
       return ofGroups(uniq([...cur.bones, g], (b) => b));
     }
-    return ofGroups([hit.bone]);
+    return ofGroups([bone]);
   }
   if (mods.shift) return pickGroup(cur, hit.bone, tree);
   if (mods.meta) return toggleCube(cur, hit, tree);
@@ -157,7 +172,7 @@ export function pickGroup(cur: SelValue, bone: string, tree: Tree): SelValue {
 /** Cmd-drag rectangle result (Shift adds to the current selection). */
 export function areaSelect(cur: SelValue, hits: CubeRef[], add: boolean, tree: Tree, edit = true): SelValue {
   if (!edit) {
-    const bones = uniq(hits.map((h) => h.bone), (b) => b);
+    const bones = uniq(hits.map((h) => boneTarget(tree, h.bone)).filter((b): b is string => !!b), (b) => b);
     return ofGroups(add ? uniq([...cur.bones, ...bones], (b) => b) : bones);
   }
   const base = add ? flatten(cur, tree) : [];

@@ -133,6 +133,8 @@ export class RigView {
   private lineMat?: import("three/examples/jsm/lines/LineMaterial.js").LineMaterial;
   private hidden = new Set<string>();
   private ghostBones = new Set<string>();
+  /** cubes tinted because a click would select their part */
+  private hover = new Set<string>();
   rebuilt = 0;
 
   constructor(private THREE: TH, private style: RigStyle, private lines?: LineKit) {
@@ -167,12 +169,13 @@ export class RigView {
     }
     const tex = this.style.solid || force === "c" || c.tex === undefined && this.rig?.source === "bbmodel" ? null : (this.textures[c.tex ?? 0] ?? null);
     const proceduralGhost = this.ghostBones.has(bone);
-    const key = (this.style.solid ? "solid" : tex ? `t${c.tex ?? 0}` : `c${bone}`) + (proceduralGhost ? "g" : "");
+    const hover = this.hover.has(`${c.bone}#${c.index}`);
+    const key = (this.style.solid ? "solid" : tex ? `t${c.tex ?? 0}` : `c${bone}`) + (proceduralGhost ? "g" : "") + (hover ? "h" : "");
     let m = this.mats.get(key) as T.MeshLambertMaterial | undefined;
     if (!m) {
       m = new THREE.MeshLambertMaterial({
         map: tex, color: this.style.solid ? 0xc1c1c1 : tex ? 0xffffff : colorFor(bone), transparent: true, alphaTest: 0.05, side: THREE.DoubleSide,
-        opacity: proceduralGhost ? 0.3 : 1, depthWrite: !proceduralGhost,
+        opacity: proceduralGhost ? 0.3 : 1, depthWrite: !proceduralGhost, emissive: hover ? 0x1d4a80 : 0x000000,
         // push faces back a hair so the depth-tested selection outline never z-fights with them
         polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
         // DoubleSide + transparent would draw every cube twice (back faces, then front faces): one pass is enough for alpha-tested skins
@@ -201,6 +204,15 @@ export class RigView {
     for (const m of this.mats.values()) m.dispose();
     this.mats.clear();
     this.refreshMaterials();
+  }
+  /** tint the cubes a click would select (cheap: a material swap, no outlines built) */
+  setHover(cubes: Array<{ bone: string; index: number }>) {
+    const next = new Set(cubes.map((c) => `${c.bone}#${c.index}`));
+    if (next.size === this.hover.size && [...next].every((k) => this.hover.has(k))) return false;
+    const touched = new Set([...this.hover, ...next]);
+    this.hover = next;
+    for (const n of this.bones.values()) for (const cn of n.cubes.values()) if (touched.has(`${cn.cube.bone}#${cn.cube.index}`)) cn.mesh.material = this.matFor(cn.cube, cn.cube.bone);
+    return true;
   }
   /** limbs drawn ghosted ("procedural" in the game: no channel in the clip) */
   setGhostBones(names: Iterable<string>) {
@@ -301,7 +313,9 @@ export class RigView {
     const { THREE } = this;
     for (const [name, n] of this.bones) {
       if (skip?.has(name)) continue; // == constraints hook == bones a gizmo drag is controlling
-      const p = pose ? (pose[name] ?? pose[BONE_ALIASES[name] ?? ""]) : undefined;
+      // bipedX and armorX stand in for each other, but a model with both (armorX inside bipedX) must not be turned twice
+      const alias = BONE_ALIASES[name];
+      const p = pose ? (pose[name] ?? (alias && !this.bones.has(alias) ? pose[alias] : undefined)) : undefined;
       const g = n.group;
       if (p?.rotation) g.rotation.set(n.restRot.x - p.rotation[0] * D2R, n.restRot.y - p.rotation[1] * D2R, n.restRot.z + p.rotation[2] * D2R, "ZYX");
       else g.rotation.copy(n.restRot);

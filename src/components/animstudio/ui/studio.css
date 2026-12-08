@@ -234,3 +234,20 @@
 /* selection badge: bone whose keyframes are all / partly selected (Outliner, Animate mode) */
 .as-keymark { flex: none; font-size: 9px; line-height: 13px; padding: 0 5px; margin-right: 2px; border-radius: 7px; border: 1px solid var(--border); color: var(--fg-faint); font-variant-numeric: tabular-nums; }
 .as-keymark.all { background: var(--accent-bg); border-color: transparent; color: #fff; opacity: .85; }
+
+/* armor clips: first-person inset, Outliner note about bones left out */
+.as-fp { position: absolute; right: 10px; bottom: 10px; z-index: 8; background: rgba(30, 33, 39, .96); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, .45); font-size: 12px; }
+.as-fp-h { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 4px 0 14px; }
+.as-fp-h b { font-weight: 600; flex: none; }
+.as-fp-h .clip { flex: 1; min-width: 0; color: var(--nord13); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.as-fp-h button { width: 20px; height: 20px; border-radius: 4px; color: var(--fg-dim); font-size: 15px; line-height: 1; }
+.as-fp-h button:hover { background: var(--bg-hover); color: var(--fg); }
+.as-fp-stage { position: relative; overflow: hidden; background: linear-gradient(#53606f 0, #6b7683 50%, #39453a 50%, #2d372f 100%); }
+.as-fp-stage .cross { position: absolute; left: 50%; top: 50%; width: 11px; height: 11px; transform: translate(-50%, -50%); background: linear-gradient(#fff, #fff) center / 11px 1px no-repeat, linear-gradient(#fff, #fff) center / 1px 11px no-repeat; opacity: .65; pointer-events: none; }
+.as-fp-cap { padding: 5px 10px 6px; color: var(--fg-dim); line-height: 1.35; }
+.as-fp-cap .warn { color: var(--nord13); }
+.as-fp-grip { position: absolute; left: -2px; top: -2px; width: 16px; height: 16px; cursor: nwse-resize; border-left: 3px solid var(--fg-faint); border-top: 3px solid var(--fg-faint); border-radius: 6px 0 0 0; opacity: .7; }
+.as-fp-grip:hover { opacity: 1; border-color: var(--accent); }
+.as-limbnote { padding: 10px 12px; color: var(--fg-faint); font-size: 12px; line-height: 1.4; white-space: normal; }
+.as-limbnote button { display: block; margin-top: 4px; color: var(--accent); }
+.as-limbnote button:hover { text-decoration: underline; }

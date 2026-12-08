@@ -103,6 +103,10 @@ export interface StudioState {
   uvFaces: Face[];
   /** == constraints hook == limb links (ui/constraints) */
   cons: ConsUi;
+  /** armor clips: every bone can be selected, not only the ones the game animates (remembered, resolve.ts) */
+  allBones: boolean;
+  /** first-person inset of armor clips (ui/viewport/FirstPerson.tsx): shown, and its width in px (remembered) */
+  firstPerson: { on: boolean; width: number };
 }
 
 export type ViewName = "persp" | "front" | "back" | "left" | "right" | "top" | "bottom" | "side";
@@ -132,6 +136,7 @@ export const initialStudioState = (path: string): StudioState => ({
   view: "persp", snap: true, rig: null, ext: null, siblings: { geos: [], anims: [] }, texture: null, reference: false, grid: true,
   ortho: false, shading: true, viewMode: "textured", checker: true, ground: false, cubes: [], refs: [], refSel: null, refEdit: false, refsHidden: false,
   texActive: 0, geoTex: { layers: [], active: 0 }, uvFaces: ["north"], cons: initialCons(), // == constraints hook ==
+  allBones: false, firstPerson: { on: false, width: 360 },
 });
 
 export const createStudioStore = (path: string) => createStore<StudioState>(initialStudioState(path));

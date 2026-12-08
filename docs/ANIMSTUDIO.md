@@ -75,6 +75,15 @@ value/easing/lerp) · bottom **Timeline**. Modes in toolbar: **Edit** (geometry)
   loop toggle, speed (0.25–2×), FPS/tick ruler (seconds + ticks @20tps), auto-key toggle (gizmo edits create keys at
   playhead), **onion skin** (prev/next N frames, ghost meshes), keyframe property editor (vector, easing+args, lerp,
   pre/post split).
+- **Armor clips select limbs** (Animate / Pose, files under `animations/armor/`): a click picks the nearest bone the game animates
+  (`animatableBone` in `core/rig.ts`), a boot picks its leg, a held item picks `heldItem` (rotation only). Bones the clip already keys stay
+  selectable. The Outliner lists only those. "All bones" in the top bar (remembered) turns this off. Edit mode and other files never use it.
+- Posing: hover tints what a click selects; dragging a selected part moves or turns it, dragging anything else orbits; double-click a selected
+  part swaps Move and Rotate; a click on the gizmo without a drag writes no key. A leg edit also writes its boot's key if the clip has that channel.
+- **First person** (top bar, remembered; drag the top-left corner to resize): the same playhead as the game draws it in first person. Shows
+  `<clip>_fp` when it exists (same file, or a file of that name beside it, unsaved edits included), otherwise the game's own conversion
+  (`core/firstperson.ts`, ported with file:line references). A held item uses its item model's `firstperson_righthand`; the caption says when it
+  is approximate. Not shown: blend in/out, view bob, flight lean, procedural arms, mirrored clips, unbaked limb links.
 - **Pose between frames (Breakdown)**: pick two frames A and B (default: keys around the playhead; or two selected
   keyframes; or any two times typed in). Slider 0–1 (allow −0.5..1.5 overshoot) shows a live blended pose; rotations
   blended via quaternion slerp converted back to euler nearest the previous key (no wrap jumps), positions/scales lerp;

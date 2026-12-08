@@ -6,6 +6,8 @@ import type { StudioHandle } from "./studios";
 import { FrameIcon, GridIcon, MagnetIcon, MoveIcon, OnionIcon, PersonIcon, PivotIcon, ResizeIcon, RotateIcon, WireIcon, XrayIcon } from "./icons";
 import { IconBtn, Seg } from "./widgets";
 import { togglePerf, usePerfOn } from "./perf";
+import { isArmorAnimationPath } from "../core";
+import { setAllBones, setFirstPerson } from "./armor";
 import { toolAvailable } from "./tools/actions";
 import { PreviewModelPicker, type ModelSource } from "./PreviewModelPicker";
 import { CheckerIcon, ImageIcon, OrthoIcon, SunIcon } from "./refimages/icons";
@@ -27,7 +29,7 @@ export interface ToolbarProps {
 /** Top bar (Blockbench menu row): the mode tabs and the file-level pickers (preview model / animation). */
 export function ModeBar({ handle, onPickModel, onPickExt, rigPath, projectDefault, onSetProjectDefault, modelSource }: ToolbarProps) {
   const api = useStudio();
-  const s = useStudioPick("mode", "poseSets", "asGameApplies", "liveAim", "anchorMode", "ext", "siblings");
+  const s = useStudioPick("mode", "poseSets", "asGameApplies", "liveAim", "anchorMode", "ext", "siblings", "allBones", "firstPerson");
   const set = api.store.set;
   const kind = handle.kind;
   const isGeo = kind === "geo", isAnim = kind === "animation";
@@ -49,6 +51,12 @@ export function ModeBar({ handle, onPickModel, onPickExt, rigPath, projectDefaul
             <button className={"as-chip" + (s.liveAim ? " on" : "")} data-id="live-aim" tabIndex={-1} title="Live aim: aimed limbs point at the web-anchor marker (drag it in the viewport) the way LimbDriver aims them; only their roll is the clip's" onMouseDown={(e) => e.preventDefault()} onClick={() => set({ liveAim: !s.liveAim })}>Live aim</button>
           )}
           <button className={"as-chip" + (s.anchorMode ? " on" : "")} data-id="anchor" tabIndex={-1} title="Anchor mode: moving one key shifts every key of that bone and channel" onMouseDown={(e) => e.preventDefault()} onClick={() => set({ anchorMode: !s.anchorMode })}>Anchor</button>
+        </>
+      )}
+      {isAnim && isArmorAnimationPath(api.store.get().path) && (
+        <>
+          <button className={"as-chip" + (s.allBones ? " on" : "")} data-id="all-bones" tabIndex={-1} title={s.allBones ? "Every bone of the model can be selected and keyed. Click to go back to the parts the game animates" : "Only the parts the game animates (head, body, arms, legs, held item) can be selected. Click to allow every bone"} onMouseDown={(e) => e.preventDefault()} onClick={() => setAllBones(api, !s.allBones)}>All bones</button>
+          <button className={"as-chip" + (s.firstPerson.on ? " on" : "")} data-id="first-person" tabIndex={-1} title="Show what the wearer sees in first person next to the third-person view" onMouseDown={(e) => e.preventDefault()} onClick={() => setFirstPerson(api, { on: !s.firstPerson.on })}>First person</button>
         </>
       )}
       {isAnim && (

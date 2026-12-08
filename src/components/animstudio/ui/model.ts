@@ -4,9 +4,10 @@
  * converted into file space here; the viewport converts file space to scene space once (x negated, see scene.ts).
  */
 import {
-  FACES, PLAYER_RIG, getBb, getGeo, allGroups, toValue, faceTextureOf, type BbGroup, type Doc, type Face, type NumVec3,
+  FACES, LEG_BOOT, PLAYER_RIG, animatableBone, getAnimation, isArmorAnimationPath, getBb, getGeo, allGroups, toValue, faceTextureOf, type BbGroup, type Doc, type Face, type NumVec3,
 } from "../core";
 import type { CubeRef, Tree } from "./selection";
+import type { StudioState } from "./state";
 
 export type RUv =
   | { kind: "box"; uv: [number, number] }
@@ -187,6 +188,22 @@ export function flattenTree(t: TreeBone[], collapsed: ReadonlySet<string>): Tree
   return out;
 }
 
+/** Armor clips: only the bones the game animates, each under the nearest one above it; cubes left out. */
+export function limbTree(rig: RigModel, target: (bone: string) => string | undefined): TreeBone[] {
+  const byName = new Map(rig.bones.map((b) => [b.name, b]));
+  const keep = rig.bones.filter((b) => target(b.name) === b.name);
+  const nodes = new Map(keep.map((b) => [b.name, { bone: { ...b, cubes: [] as RCube[] }, children: [], depth: 0 } as TreeBone]));
+  const roots: TreeBone[] = [];
+  for (const b of keep) {
+    const above = b.parent && byName.has(b.parent) ? target(b.parent) : undefined;
+    const p = above && above !== b.name ? nodes.get(above) : undefined;
+    const n = nodes.get(b.name)!;
+    n.bone.parent = p?.bone.name;
+    (p?.children ?? roots).push(n);
+  }
+  return roots;
+}
+
 export function descendantNames(rig: RigModel, name: string): string[] {
   const out: string[] = [];
   const rec = (n: string) => { for (const b of rig.bones) if (b.parent === n && !out.includes(b.name)) { out.push(b.name); rec(b.name); } };
@@ -204,8 +221,8 @@ export function uniqueName(rig: RigModel, base: string): string {
   for (let i = 1; ; i++) if (!names.has(`${stem}_${i}`)) return `${stem}_${i}`;
 }
 
-/** Group structure queries over a rig (selection logic, ui/selection.ts). */
-export function rigTree(rig: RigModel | null): Tree {
+/** Group structure queries over a rig (selection logic, ui/selection.ts). `keyed` set = an armor clip: clicks mean the bone the game animates. */
+export function rigTree(rig: RigModel | null, keyed?: ReadonlySet<string> | null): Tree {
   const byName = new Map((rig?.bones ?? []).map((b) => [b.name, b]));
   const kids = new Map<string, string[]>();
   for (const b of rig?.bones ?? []) if (b.parent && byName.has(b.parent) && b.parent !== b.name) kids.set(b.parent, [...(kids.get(b.parent) ?? []), b.name]);
@@ -216,5 +233,23 @@ export function rigTree(rig: RigModel | null): Tree {
     if (!b) return [];
     return [...b.cubes.map((c) => ({ bone: name, index: c.index })), ...(kids.get(name) ?? []).flatMap((k) => under(k, seen))];
   };
-  return { cubesUnder: (b) => under(b), parentOf: (b) => { const p = byName.get(b)?.parent; return p && byName.has(p) ? p : undefined; } };
+  const parentOf = (b: string) => { const p = byName.get(b)?.parent; return p && byName.has(p) ? p : undefined; };
+  const tree: Tree = { cubesUnder: (b) => under(b), parentOf };
+  if (keyed) {
+    const look = { has: (b: string) => byName.has(b), parentOf };
+    tree.target = (b) => animatableBone(b, look, keyed);
+    // a boot moves with its leg, so it belongs to it
+    tree.cubesUnder = (b) => [...under(b), ...(LEG_BOOT[b] && tree.parentOf(LEG_BOOT[b]) !== b ? under(LEG_BOOT[b]) : [])];
+  }
+  return tree;
+}
+
+/**
+ * Armor clips in Animate / Pose: only the bones the game animates can be selected, unless "All bones" is on. Returns the bones the open
+ * clip already keys (they stay selectable), or null when every bone is (Edit mode, other files, the toggle).
+ */
+export function limbOnly(s: Pick<StudioState, "allBones" | "mode" | "path" | "doc" | "anim">): ReadonlySet<string> | null {
+  if (s.allBones || s.mode === "edit" || s.doc?.kind !== "animation" || !isArmorAnimationPath(s.path)) return null;
+  const a = s.anim ? getAnimation(s.doc, s.anim) : undefined;
+  return new Set(a ? a.bones.keys() : []);
 }

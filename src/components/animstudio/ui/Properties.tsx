@@ -2,6 +2,7 @@
 import { perfRender } from "./perf";
 import { useMemo, useState } from "react";
 import {
+  HELD_ITEM_BONE, LEG_BOOT,
   addKeyframe, allGroups, getAnimation, getBb, getKey, mirrorBoneName, samplePose, setBbGroup, type Doc, type NumVec3,
 } from "../core";
 import { useStudio, useStudioPick, useStudioState } from "./state";
@@ -10,7 +11,7 @@ import type { CubeRef } from "./selection";
 import { toolsStore } from "./toolsUi";
 import { ActionControl } from "./tools/ActionControl";
 import { Check, Empty, NumField, Section, Vec3Field, Vec3Multi, common, commonNum } from "./widgets";
-import type { RBone, RCube, RigModel } from "./model";
+import { limbOnly, type RBone, type RCube, type RigModel } from "./model";
 
 /** Lower half of the right column: bone / cube fields (Edit) or the pose fields of the selected bone (Animate / Pose). */
 export function Properties({ rig, host }: { rig: RigModel | null; host: string }) {
@@ -205,6 +206,8 @@ function PoseProps() {
   }
   const bp = (b: string) => ({ ...pose[b], ...s.previewPose?.[b] });
   const time = Math.round((s.snapTicks ? Math.round(s.time / 0.05) * 0.05 : s.time) * 10000) / 10000;
+  const limbs = !!limbOnly(s);
+  const itemOnly = limbs && bones.every((b) => b === HELD_ITEM_BONE);
   const mirror = toolsStore(api).get().mirrorAnimating;
   const cur = (b: string, channel: "rotation" | "position" | "scale"): NumVec3 => (bp(b)[channel] as NumVec3 | undefined) ?? (channel === "scale" ? [1, 1, 1] : [0, 0, 0]);
   const vec = (channel: "rotation" | "position" | "scale"): Array<number | undefined> => [0, 1, 2].map((i) => commonNum(bones.map((b) => cur(b, channel)[i])));
@@ -212,17 +215,22 @@ function PoseProps() {
   const key = (channel: "rotation" | "position" | "scale") => (axis: 0 | 1 | 2, nv: number) => {
     let d = s.doc!;
     const keys: Array<{ bone: string; channel: "rotation" | "position" | "scale"; time: number }> = [];
+    const put = (bone: string, value: NumVec3) => {
+      d = addKeyframe(d, { anim: anim.name, bone, channel, time, value });
+      keys.push({ bone, channel, time });
+      // a boot that has keys of its own stays in step with its leg
+      const boot = LEG_BOOT[bone];
+      if (boot && limbs && anim.bones.get(boot)?.[channel] && !bones.includes(boot)) put(boot, value);
+    };
     for (const bone of bones) {
       const v: NumVec3 = [...cur(bone, channel)] as NumVec3;
       v[axis] = nv;
-      d = addKeyframe(d, { anim: anim.name, bone, channel, time, value: v });
-      keys.push({ bone, channel, time });
+      put(bone, v);
       // Mirror Animating: the counterpart bone gets the mirrored value (x-axis flip: rotation y,z and position x negated)
       const other = mirror ? mirrorBoneName(bone) : undefined;
       if (other && other !== bone && !bones.includes(other)) {
         const mv: NumVec3 = channel === "rotation" ? [v[0], -v[1], -v[2]] : channel === "position" ? [-v[0], v[1], v[2]] : v;
-        d = addKeyframe(d, { anim: anim.name, bone: other, channel, time, value: mv });
-        keys.push({ bone: other, channel, time });
+        put(other, mv);
       }
     }
     api.commit(d, bones.length > 1 ? "Set Keyframes" : "Set Keyframe");
@@ -231,8 +239,10 @@ function PoseProps() {
   return (
     <Section title={bones.length > 1 ? `Pose  ·  ${bones.length} bones` : `Pose  ·  ${bones[0]}`}>
       <Vec3Multi id="pose-rot" label="Rotation" value={vec("rotation")} step={1} onAxis={key("rotation")} />
-      <Vec3Multi id="pose-pos" label="Position" value={vec("position")} step={1} onAxis={key("position")} />
-      <Vec3Multi id="pose-scale" label="Scale" value={vec("scale")} step={0.1} onAxis={key("scale")} />
+      {itemOnly ? <div className="as-note"><span>The game turns a held item by this bone's rotation and ignores the rest.</span></div> : <>
+        <Vec3Multi id="pose-pos" label="Position" value={vec("position")} step={1} onAxis={key("position")} />
+        <Vec3Multi id="pose-scale" label="Scale" value={vec("scale")} step={0.1} onAxis={key("scale")} />
+      </>}
       <div className="as-note as-note-live"><span>Edits set a key at {time.toFixed(2)}s{bones.length > 1 ? " for every selected bone" : ""}.</span></div>
     </Section>
   );
