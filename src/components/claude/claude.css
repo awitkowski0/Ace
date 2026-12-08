@@ -84,3 +84,9 @@
 .wt-badge.ai:hover { background: color-mix(in srgb, var(--nord8) 32%, transparent); }
 .wt-badge.ai.waiting { color: #2e3440; background: var(--nord12); }
 .wt-badge.ai .ai-spin { width: 7px; height: 7px; }
+/* clickable file targets in the activity pane */
+.ai-act-now.file, .ai-ev.file { cursor: pointer; }
+.ai-act-now.file:hover, .ai-ev.file:hover .body { text-decoration: underline; color: var(--accent); }
+.ai-ev.file:hover { background: var(--bg-hover); }
+.ai-file.now .name { color: var(--accent); font-weight: 600; }
+.ai-act-btns button.on { background: var(--accent-bg); color: var(--accent-fg, #fff); border-color: transparent; }

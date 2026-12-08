@@ -107,9 +107,13 @@ UI:
 - **Activity pane**: status pill, current tool / question / last message, branch + worktree chips, updated / started, buttons **Go to Terminal**
   (the pane in this window, or **in another Ace window**: each window reports its Claude panes with `ai_panes_set`; `ai_goto` focuses the
   owning window and sends it `ai://goto`, which shows and focuses the pane there), **Open Worktree** (new window; an already open one is
-  focused), **Resume** (disabled while an Ace terminal runs it). **Files changed**: click = diff HEAD vs working tree in that worktree (editor diff
-  tab, `git show HEAD:<rel>` against the worktree root), context menu = open file / copy path. **Timeline**: the last 50 events, live, auto-scrolls
-  unless you scrolled up.
+  focused), **Resume** (disabled while an Ace terminal runs it). **Follow Edits** opens each file in this window's editor as the session starts
+  editing it. **Files changed** = files the transcript shows it editing + the worktree's current `git status` changes (so the list is filled
+  even when Ace started watching mid-session); the file being edited right now is highlighted. Click = open the file with the caret on its first
+  changed line vs HEAD (`git_line_changes`), double-click = diff HEAD vs working tree (editor diff tab, `git show HEAD:<rel>`), context menu =
+  diff / open / copy path. The "now" line and timeline rows of file tools (Edit, Write, Read, ...) are clickable the same way. Open tabs of the
+  session's files are re-read as it moves (files in another worktree are not fs-watched by this window). **Timeline**: the last 50 events, live,
+  auto-scrolls unless you scrolled up.
 - **Switch Worktree popup** (⌃⌥W): an `AI` badge (spinner = working, orange `AI ?` = needs input) on worktrees where a session is live, tooltip =
   current tool; the "Agent worktrees" header sums its group. Clicking the badge closes the popup and opens that session's activity.
 - **Status bar**: `AI: N working · M waiting` (all sessions on this machine, hidden when none); tooltip lists them; click = AI Sessions with the

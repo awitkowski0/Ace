@@ -3,10 +3,10 @@
  * changed) and how to get to it (its terminal in whichever window runs it, its worktree, resume). Data: activity.ts (global, Rust).
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { basename, fs, type Location } from "../../lib/ipc";
+import { basename, fs, joinPath, locKey, type Location } from "../../lib/ipc";
 import { useStoreSel } from "../../lib/store";
 import { openProjectFlow } from "../../lib/project";
-import { openFile } from "../../editor/store";
+import { editorStore, openFile, reloadIfChanged } from "../../editor/store";
 import { showContextMenu } from "../shell/contextMenu";
 import { BranchIcon, CloseIcon, FolderIcon } from "../shell/icons";
 import { git } from "../git/api";
@@ -55,9 +55,31 @@ export function openChangedFile(host: string, file: string, worktree: string | n
   });
 }
 
+/** Tools whose target is a file path (relative to the session cwd, or absolute). */
+const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "Read", "NotebookEdit", "NotebookRead"]);
+const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+const trimSlash = (p: string) => p.replace(/\/$/, "");
+/** Absolute path of a file tool's target, null for other tools. */
+export function toolFile(tool: string | null | undefined, target: string | null | undefined, cwd: string): string | null {
+  if (!tool || !target || !FILE_TOOLS.has(tool)) return null;
+  return target.startsWith("/") || !cwd ? target : joinPath(trimSlash(cwd), target);
+}
+
+/** Open the file the AI is working on, caret on its first changed line vs HEAD when it is in a git worktree. */
+export async function goToAiFile(host: string, file: string, worktree: string | null) {
+  const loc: Location = { host, path: file };
+  let line: number | null = null;
+  const wt = worktree && trimSlash(worktree);
+  if (wt && file.startsWith(wt + "/")) {
+    const ch = await git.lineChanges({ host, path: wt }, file.slice(wt.length + 1)).catch(() => []);
+    if (ch.length) line = Math.max(1, ch[0].start);
+  }
+  await openFile(loc, line ? { line, col: 1 } : undefined);
+}
+
 const hhmmss = (ms: number) => (ms ? new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "");
 
-function EventRow({ e }: { e: ActEvent }) {
+function EventRow({ e, cwd, onOpen }: { e: ActEvent; cwd: string; onOpen: (file: string) => void }) {
   let cls = e.kind as string, body: string, tag: string;
   switch (e.kind) {
     case "prompt": tag = "You"; body = e.text; break;
@@ -71,8 +93,12 @@ function EventRow({ e }: { e: ActEvent }) {
     case "interrupt": tag = "■"; body = e.text; break;
     default: tag = "!"; body = e.text;
   }
+  // tool rows and their results carry the file target: clickable
+  const file = e.kind === "tool" || (e.kind === "result" && e.ok !== false) ? toolFile(e.tool, e.text, cwd) : null;
+  if (file) cls += " file";
   return (
-    <div className={"ai-ev " + cls} data-kind={e.kind} title={`${hhmmss(e.tsMs)}  ${body}`}>
+    <div className={"ai-ev " + cls} data-kind={e.kind} title={`${hhmmss(e.tsMs)}  ${body}${file ? "\nClick to open" : ""}`}
+      onClick={file ? () => onOpen(file) : undefined}>
       <span className="ts">{hhmmss(e.tsMs)}</span>
       <span className="tag">{tag}</span>
       <span className="body">{body}</span>
@@ -110,13 +136,47 @@ export function ActivityView({ sessionKey, session, onClose }: { sessionKey: str
   const branch = s?.worktreeBranch ?? s?.gitBranch ?? session?.branch ?? null;
   const now = toolLine(s?.tool, s?.target);
   const info = sessionFromActivity(s ?? { key: sessionKey, host, sessionId, file: session?.file ?? "", cwd: session?.cwd ?? "", title, state: "idle", waitingFor: null, tool: null, target: null, lastText: null, startedMs: 0, updatedMs: session?.modified ?? 0, gitBranch: session?.branch ?? null, worktree: null, worktreeBranch: null, filesCount: 0, seq: 0 });
-  const files = d?.files ?? [];
+  const cwd = s?.cwd ?? session?.cwd ?? "";
+  const nowFile = state === "working" ? toolFile(s?.tool, s?.target, cwd) : null;
+  const [follow, setFollow] = useState(false);
+  const [gitFiles, setGitFiles] = useState<string[]>([]);
+  // what the session touched (transcript) + what is changed in its worktree right now (git), so the list is never empty
+  // just because Ace started watching mid-session
+  const files = [...new Set([...(d?.files ?? []), ...gitFiles])];
+  const open = (f: string) => void goToAiFile(host, f, worktree);
+
+  // worktree changes vs HEAD, refreshed (debounced) as the session moves
+  useEffect(() => {
+    if (!worktree || host !== "local") { setGitFiles([]); return; }
+    let dead = false;
+    const t = window.setTimeout(() => {
+      git.status({ host, path: worktree }).then((st) => {
+        if (!dead) setGitFiles(st.changes.filter((c) => c.kind !== "deleted").map((c) => joinPath(trimSlash(worktree), c.path)));
+      }).catch(() => {});
+    }, 600);
+    return () => { dead = true; clearTimeout(t); };
+  }, [worktree, host, a?.seq]);
+
+  // files outside this window's project are not fs-watched: refresh open tabs of the session's files as it edits them
+  useEffect(() => {
+    const docs = editorStore.get().docs;
+    for (const f of files) { const k = locKey({ host, path: f }); if (docs[k]) void reloadIfChanged(k); }
+  }, [a?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Follow: open each file as the session starts editing it
+  const lastFollowed = useRef<string | null>(null);
+  useEffect(() => {
+    if (!follow || !nowFile || !EDIT_TOOLS.has(s?.tool ?? "") || lastFollowed.current === nowFile) return;
+    lastFollowed.current = nowFile;
+    open(nowFile);
+  }, [follow, nowFile, s?.tool]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { lastFollowed.current = null; setFollow(false); setGitFiles([]); }, [sessionKey]);
 
   const fileMenu = (e: React.MouseEvent, f: string) => {
     e.preventDefault();
     showContextMenu(e.clientX, e.clientY, [
       { label: "Show Diff (HEAD vs Working Tree)", disabled: !worktree, run: () => openChangedFile(host, f, worktree) },
-      { label: "Open File", run: () => openChangedFile(host, f, worktree, false) },
+      { label: "Open File", run: () => open(f) },
       { label: "Copy Path", run: () => void navigator.clipboard?.writeText(f).catch(() => {}) },
     ]);
   };
@@ -128,7 +188,8 @@ export function ActivityView({ sessionKey, session, onClose }: { sessionKey: str
         <span className="title" title={`${title}\n${sessionId}`}>{title}</span>
         <button className="icon-btn sm" title="Close activity (Esc)" onClick={onClose}><CloseIcon /></button>
       </div>
-      <div className={"ai-act-now " + state} data-testid="ai-now">
+      <div className={"ai-act-now " + state + (nowFile ? " file" : "")} data-testid="ai-now"
+        title={nowFile ? `${nowFile}\nClick to open` : undefined} onClick={nowFile ? () => open(nowFile) : undefined}>
         {state === "working" ? (now || "Thinking…") : state === "waiting" ? (s?.waitingFor || "Waiting for your input") : (s?.lastText || (loaded && !s ? "No recent activity recorded" : ""))}
       </div>
       <div className="ai-act-meta">
@@ -142,6 +203,12 @@ export function ActivityView({ sessionKey, session, onClose }: { sessionKey: str
           onClick={() => void goToTerminal(host, sessionId)}>Go to Terminal</button>
         <button data-act="worktree" disabled={!worktree} title={worktree ? `Open ${worktree} in a new window` : "Not in a git worktree"}
           onClick={() => worktree && void openProjectFlow({ host, path: worktree }, "new")}>Open Worktree</button>
+        <button data-act="follow" className={follow ? "on" : ""} aria-pressed={follow}
+          title="Open each file in the editor as this session starts editing it" onClick={() => {
+            const on = !follow;
+            setFollow(on);
+            lastFollowed.current = null;
+          }}>{follow ? "Following" : "Follow Edits"}</button>
         <button data-act="resume" disabled={hasTerm} title={hasTerm ? "Already running in an Ace terminal" : "claude --resume in a new terminal tab"} onClick={() => launch.resume(info)}>Resume</button>
       </div>
       {files.length > 0 && (
@@ -152,8 +219,8 @@ export function ActivityView({ sessionKey, session, onClose }: { sessionKey: str
               const rel = worktree && f.startsWith(worktree + "/") ? f.slice(worktree.length + 1) : f;
               const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
               return (
-                <div key={f} className="ai-file" title={`${f}\nClick: diff vs HEAD · right-click: more`} data-file={f}
-                  onClick={() => openChangedFile(host, f, worktree)} onContextMenu={(e) => fileMenu(e, f)}>
+                <div key={f} className={"ai-file" + (f === nowFile ? " now" : "")} title={`${f}\nClick: open at first change · double-click: diff vs HEAD · right-click: more`} data-file={f}
+                  onClick={() => open(f)} onDoubleClick={() => openChangedFile(host, f, worktree)} onContextMenu={(e) => fileMenu(e, f)}>
                   <span className="name">{basename(f)}</span><span className="dir">{dir}</span>
                 </div>
               );
@@ -164,7 +231,7 @@ export function ActivityView({ sessionKey, session, onClose }: { sessionKey: str
       <div className="ai-act-sec">Timeline</div>
       <div className="ai-act-tl" ref={tl} data-testid="ai-timeline"
         onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 12; }}>
-        {(d?.events ?? []).map((e) => <EventRow key={e.seq} e={e} />)}
+        {(d?.events ?? []).map((e) => <EventRow key={e.seq} e={e} cwd={cwd} onOpen={open} />)}
         {loaded && !d?.events.length && <div className="claude-empty">{session?.host && session.host !== "local" ? "Live activity is available for local sessions." : "No events in the recent transcript."}</div>}
       </div>
     </div>
