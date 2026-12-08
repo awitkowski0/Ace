@@ -18,6 +18,7 @@ import { sessionStore, startRun, stopSession, subscribeOut, getSession, showRunW
 import { GAME_STARTED, branchVersion, pickClientTask, runOptions, type RunChoice, type RunDiscoveryInput, type RunOption } from "./gate";
 import { ensureLatest } from "./updates";
 import { toast } from "./notice";
+import { locateTask, rootHasTask } from "../gradle/locate";
 
 export type GameState = "idle" | "building" | "running" | "closed" | "crashed";
 export const gameStore = createStore<{ state: GameState; sessionId: string | null; task: string | null }>({ state: "idle", sessionId: null, task: null });
@@ -105,10 +106,20 @@ export async function runGame(): Promise<void> {
     toast("This project doesn't have a game to run yet. Ask a teammate to add a Run Game setting to the project.", "warn", 6000);
     return;
   }
-  const cfg = ensureConfig({ type: "gradle", name: `Run Game (${d.task})`, temporary: true, tasks: d.task, args: d.args, workingDir: "", env: [], enhancedHotswap: false });
-  const s = await startRun(cfg.id, "run", { show: true });
+  // a pinned/picked task that no build has any more (e.g. after a build split) falls back to the root client task
+  let task = d.task, args = d.args;
+  const root = projectStore.get().root;
+  if (root && d.gradle && !(await locateTask(root, task)).found && rootHasTask("runClient")) {
+    toast(`${task} isn't in this project's Gradle builds any more, so Run Game used runClient instead.`, "warn", 6000);
+    task = "runClient"; args = "";
+  }
+  // Debug mode so the game JVM carries the debug agent: Java edits hot swap on save, and with a JetBrains Runtime installed
+  // for the game's Java version (Enhanced HotSwap) added methods/fields reload too. Remote projects can't debug: plain run.
+  const local = root?.host === "local";
+  const cfg = ensureConfig({ type: "gradle", name: `Run Game (${task})`, temporary: true, tasks: task, args, workingDir: "", env: [], enhancedHotswap: local });
+  const s = await startRun(cfg.id, local ? "debug" : "run", { show: true });
   if (!s) return void toast("The game couldn't be started. See the Run window for details.", "warn");
-  gameStore.set({ state: "building", sessionId: s.id, task: d.task });
+  gameStore.set({ state: "building", sessionId: s.id, task });
   watch(s);
 }
 

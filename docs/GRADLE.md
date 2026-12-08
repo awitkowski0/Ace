@@ -15,6 +15,15 @@ The **Gradle** tool window (right stripe) appears by itself for projects that ha
 * Sync errors show as an error node with the Gradle output (Retry).
 * Status line: Gradle version, discovery time, `cached`, serving daemon pid.
 
+## Which build runs a task (nested builds)
+A repo can contain more than one Gradle build. Thematic-Collections keeps its classic Fabric 1.20.1 build at the root and a separate
+`multiversion/` build (own `settings.gradle` + `gradlew`, Gradle 9) that owns `:1.20.1`, `:1.21.1`, `:26.x`. A Gradle run configuration
+with an empty working directory now runs from the build that owns its first task (`src/components/gradle/locate.ts`): the root build when
+the root model has the task's project, else the first immediate subdirectory whose settings script includes that project (a quoted
+`'1.20.1'` / `":1.20.1"` literal, which also covers list loops). The Run window's command line says `(in multiversion/, …)` when that
+happens. Pins and `.ace/config.json` stay as written. Run Game additionally falls back to the root `runClient` (with a warning toast)
+when a pinned/picked task exists in no build.
+
 ## Keys
 Everything comes from `src/keymap/intellij-macos.json` where an IntelliJ id exists. `ActivateGradleToolWindow` and Execute Gradle Task have no default key
 in the keymap (IntelliJ's ⌃⌃ is *Run Anything*, not implemented), so none is bound.
@@ -97,7 +106,7 @@ Local projects only (a remote project reports an error). Configuration cache: th
 3. Every produced `.class` (outer, inner, anonymous) that is loaded in the VM is redefined in one atomic `RedefineClasses`; "Reloaded N classes" or the JVM error (ADD_METHOD_NOT_IMPLEMENTED etc. with a hint to enable Enhanced HotSwap). Classes not loaded yet are listed (a new class cannot be added to a running JVM).
 4. **The build's own outputs are not touched** (nothing is copied into `build/classes`); the next Gradle build recompiles as usual. Compiler errors are printed with clickable `file:line` in the Debug window console and the Gradle run's Run console; the JVM is not touched.
 5. `@Mixin` files compile (errors are reported) but are not redefined: a mixin class is merged into its target at load time, so reloading it changes nothing; a warning says so.
-Unsaved edits: ⌘⇧F9 saves first. **Hot swap on save** (default off): Debug window button or Find Action "Toggle Hot Swap on Save"; stored per project in `.ace/config.json`: `{ "hotswap": { "onSave": true } }`.
+Unsaved edits: ⌘⇧F9 saves first. **Hot swap on save** (default on; it only acts while a Debug run is live): Debug window button or Find Action "Toggle Hot Swap on Save"; stored per project in `.ace/config.json`: `{ "hotswap": { "onSave": false } }` turns it off.
 
 ### Enhanced HotSwap (per configuration)
 "Use JetBrains Runtime with enhanced class redefinition" (Debug runs only): the JavaExec's `javaLauncher` becomes a JBR of the task's Java major (`java.toolchain`, else Gradle's own JVM major) found through the toolchain registry

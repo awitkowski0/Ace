@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useStore } from "../../lib/store";
+import { useStore, useStoreSel } from "../../lib/store";
 import { editorStore, activeDocKey } from "../../editor/store";
 import { keysFor } from "../../actions/keymap";
 import { formatKeystroke } from "../../actions/keystroke";
@@ -15,10 +15,11 @@ const key = (a: string) => { const k = keysFor(a)[0]; return k ? ` ${formatKeyst
 
 /** The editor has a file the context run (⌃⇧R) can run. */
 function useHasContext() {
-  const st = useStore(editorStore);
-  const k = activeDocKey();
-  const d = k ? st.docs[k] : undefined;
-  return !!d && d.kind !== "diff" && !d.error && d.language === "python";
+  return useStoreSel(editorStore, (st) => {
+    const k = activeDocKey();
+    const d = k ? st.docs[k] : undefined;
+    return !!d && d.kind !== "diff" && !d.error && d.language === "python";
+  });
 }
 
 export function RunWidget() {

@@ -12,6 +12,7 @@ import { GradleIcon } from "./icons";
 import { javaApi } from "./java/api";
 import { enhancedHint } from "./java/jbr";
 import { debugArgs } from "./java/pure";
+import { firstSegment, locateTask } from "./locate";
 
 /**
  * Extra (non-field) properties a caller may put on the config (kept through the Edit dialog):
@@ -39,10 +40,20 @@ export const gradleType: ConfigType = {
   validate: (c) => (String(c.tasks ?? "").trim() || String(c.args ?? "").trim() ? null : "Tasks are not specified"),
   async resolve(cfg: RunConfig, mode: Mode) {
     const root = projectStore.get().root ?? { host: "local", path: "/" };
-    const wd = String(cfg.workingDir ?? "").trim();
+    const words = [...shellSplit(String(cfg.tasks ?? "")), ...shellSplit(String(cfg.args ?? ""))];
+    // No working directory set: run from the build that owns the tasks (a nested build such as `multiversion/` when the root
+    // build does not know the task's project), so pins like `:1.20.1:fabricRunClient` keep working after a build split.
+    let wd = String(cfg.workingDir ?? "").trim();
+    let autoDir = "";
+    if (!wd) {
+      const first = shellSplit(String(cfg.tasks ?? "")).find((t) => !t.startsWith("-") && firstSegment(t));
+      if (first) {
+        const loc = await locateTask(root, first);
+        if (loc.dir) wd = autoDir = loc.dir;
+      }
+    }
     const cwd = wd ? resolvePath(root.path, wd) : root.path;
     const inits = Array.isArray(cfg.initScripts) ? (cfg.initScripts as string[]) : [];
-    const words = [...shellSplit(String(cfg.tasks ?? "")), ...shellSplit(String(cfg.args ?? ""))];
     let javaDebug: JavaDebugTarget | undefined;
     let dbgArgs: string[] = [];
     if (mode === "debug") {
@@ -68,7 +79,7 @@ export const gradleType: ConfigType = {
     return {
       spec: { host: root.host, cwd, ...launch, env: envRecord(cfg.env) },
       title: String(cfg.tasks ?? "gradle"),
-      commandLine: `$ ./gradlew ${shellJoin(words)}${javaDebug ? `   (debug: JDWP agent on 127.0.0.1:${javaDebug.port}${javaDebug.enhanced ? ", enhanced HotSwap" : ""})` : ""}`,
+      commandLine: `${autoDir ? `(in ${autoDir}/, the build that owns these tasks) ` : ""}$ ./gradlew ${shellJoin(words)}${javaDebug ? `   (debug: JDWP agent on 127.0.0.1:${javaDebug.port}${javaDebug.enhanced ? ", enhanced HotSwap" : ""})` : ""}`,
       javaDebug,
       softStop: (id: string) => void gradleApi.softStop(id),
     };

@@ -74,6 +74,7 @@ profile for anybody unless it has `"profile": "asset"` (leave that out for repos
 - Globs are gitignore-like: `**` crosses folders, `*`/`?` stay in one; a pattern without `/` matches a name anywhere. Paths are
   project-relative. `include` `type` is one of model, animation, texture, sound, lang, pose, particle, controller, data (default:
   what the folders say, else data); `kind` is armor, item, entity or block. `build/`, `.gradle/`, `run/` and similar folders are never assets.
+- Run Game starts the task in **Debug** mode with Enhanced HotSwap for local projects (JDWP agent in the game JVM; a JetBrains Runtime of the game's Java version, e.g. JBR 17 for 1.20.1, is used when installed), so saved `.java` files hot swap into the running game: hot swap on save defaults to on (`"hotswap": { "onSave": false }` turns it off). Remote projects run plainly.
 - Run Game order: the user's menu pick > `assetRun.task` > a choice whose `branch` matches > `assetRun.default` > the pinned task for the
   Minecraft version in the branch name (Fabric preferred, parked never automatic) > first non-parked Fabric pinned task > `versions/targets.json` > `runClient`.
 
