@@ -9,6 +9,9 @@ import { makeSearchPopup } from "./SearchPopup";
 import { makeFindPopup } from "./FindInPath";
 import { makeRecent } from "./RecentFiles";
 import { FindPanel } from "./FindToolWindow";
+import { searchIndex } from "./api";
+import { projectStore } from "../../lib/project";
+import { locKey } from "../../lib/ipc";
 
 registerToolWindow({
   id: "find",
@@ -36,3 +39,18 @@ const popupAction = (id: string, title: string, keys: string[]) =>
 popupAction("GotoSymbol", "Go to Symbol…", ["alt meta O"]);
 popupAction("GotoClass", "Go to Class…", ["meta O"]);
 popupAction("ReplaceInPath", "Replace in Files…", ["meta shift R"]);
+
+// Warm the file index + symbol cache shortly after a local project opens, so the first ⇧⇧ answers from memory instead of
+// walking the tree / reading every source file while the user waits. Delayed so it never competes with startup.
+let warmed = "";
+let warmTimer: ReturnType<typeof setTimeout> | undefined;
+const warm = () => {
+  const root = projectStore.get().root;
+  const k = root ? locKey(root) : "";
+  if (k === warmed) return;
+  warmed = k;
+  clearTimeout(warmTimer);
+  if (root?.host === "local") warmTimer = setTimeout(() => void searchIndex(root).catch(() => {}), 1500);
+};
+projectStore.subscribe(warm);
+warm();

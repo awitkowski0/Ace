@@ -9,6 +9,11 @@ export function fuzzy(query: string, text: string): FuzzyHit | null {
   if (!m) return { score: 0, indices: [] };
   if (m > n) return null;
   const ql = q.toLowerCase(), tl = text.toLowerCase();
+  // cheap reject before the O(m·n) table: most candidates do not even contain the query as a subsequence
+  for (let i = 0, j = 0; i < m; i++, j++) {
+    j = tl.indexOf(ql[i], j);
+    if (j < 0) return null;
+  }
   const NEG = -1e9;
   const dp: number[][] = Array.from({ length: m }, () => new Array(n).fill(NEG));
   const par: number[][] = Array.from({ length: m }, () => new Array(n).fill(-1));

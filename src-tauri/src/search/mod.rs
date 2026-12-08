@@ -93,6 +93,11 @@ pub async fn search_index(window: WebviewWindow, root: Location, rebuild: Option
             index::drop_index(&root);
         }
         let ix = index::get(&root)?;
+        // warm the symbol cache off the request path so the first Classes/Symbols query doesn't read every file
+        if !ix.sym_warming.swap(true, Ordering::SeqCst) {
+            let w = ix.clone();
+            std::thread::spawn(move || symbols::warm(&w));
+        }
         Ok::<_, String>(IndexInfo { count: ix.count(), elapsed_ms: t.elapsed().as_secs_f64() * 1000.0 })
     })
     .await?

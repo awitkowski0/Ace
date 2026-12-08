@@ -48,6 +48,10 @@ pub struct Index {
     pub files: RwLock<Vec<Entry>>, // sorted by rel
     pub built: Instant,
     pub refreshing: AtomicBool,
+    /// set once a background symbol warm-up was started for this index
+    pub sym_warming: AtomicBool,
+    /// serialises symbol cache (re)builds
+    pub sym_build: Mutex<()>,
     pub gi: Gitignore,
     pub sym: Mutex<SymState>,
 }
@@ -125,6 +129,8 @@ pub fn build(loc: &Location) -> Result<Index, String> {
         files: RwLock::new(files),
         built: Instant::now(),
         refreshing: AtomicBool::new(false),
+        sym_warming: AtomicBool::new(false),
+        sym_build: Mutex::new(()),
         gi: if local { build_gitignore(&loc.path) } else { Gitignore::empty() },
         sym: Mutex::new(SymState::default()),
     })

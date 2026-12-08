@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { PopupShell, type PopupProps } from "../shell/popups";
 import { FileIcon, FolderIcon } from "../shell/icons";
 import { editorStore } from "../../editor/store";
-import { useStore } from "../../lib/store";
+import { useStoreSel } from "../../lib/store";
 import { listToolWindows } from "../../toolwindows/registry";
 import { layoutStore, showToolWindow } from "../../lib/layout";
 import { keysFor } from "../../actions/keymap";
@@ -17,7 +17,7 @@ import { windows, type WinItem } from "../../lib/windows";
 /** Recent Files (⌘E) and Switcher (⌃⇥, release ⌃ to select). Tool windows on the left, files on the right. */
 export function makeRecent(switcher: boolean) {
   return function Recent({ onClose }: PopupProps) {
-    const { docs, recent } = useStore(editorStore);
+    const { docs, recent } = useStoreSel(editorStore, (s) => ({ docs: s.docs, recent: s.recent }));
     const root = currentRoot();
     const tws = useMemo(() => listToolWindows(), []);
     const [q, setQ] = useState("");

@@ -13,7 +13,7 @@ fn camel_hump_and_suffix() {
         root: "/p".into(), host: "local".into(), local: true,
         files: std::sync::RwLock::new(
             ["scripts/player/PlayerController.gd", "scripts/enemy/PlayerCollider.gd", "README.md"].iter().map(|s| index::Entry::new(s.to_string())).collect()),
-        built: Instant::now(), refreshing: Default::default(), gi: ignore::gitignore::Gitignore::empty(), sym: Default::default(),
+        built: Instant::now(), refreshing: Default::default(), sym_warming: Default::default(), sym_build: Default::default(), gi: ignore::gitignore::Gitignore::empty(), sym: Default::default(),
     };
     let r = index::query_files(&ix, "PlCo", 10, &[]);
     assert!(r.hits.iter().any(|h| h.name == "PlayerController.gd"));
@@ -28,7 +28,7 @@ fn names(files: &[&str], q: &str) -> Vec<String> {
     let ix = index::Index {
         root: "/p".into(), host: "local".into(), local: true,
         files: std::sync::RwLock::new(files.iter().map(|s| index::Entry::new(s.to_string())).collect()),
-        built: Instant::now(), refreshing: Default::default(), gi: ignore::gitignore::Gitignore::empty(), sym: Default::default(),
+        built: Instant::now(), refreshing: Default::default(), sym_warming: Default::default(), sym_build: Default::default(), gi: ignore::gitignore::Gitignore::empty(), sym: Default::default(),
     };
     index::query_files(&ix, q, 20, &[]).hits.into_iter().map(|h| h.rel).collect()
 }

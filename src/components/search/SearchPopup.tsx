@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { PopupShell, type PopupProps } from "../shell/popups";
 import { FileIcon, SearchIcon } from "../shell/icons";
 import { editorStore } from "../../editor/store";
-import { useStore } from "../../lib/store";
+import { useStoreSel } from "../../lib/store";
 import { listActions, runAction } from "../../actions/registry";
 import { keysFor } from "../../actions/keymap";
 import { formatKeystroke } from "../../actions/keystroke";
 import { basename } from "../../lib/ipc";
-import { searchFiles, searchSymbols, searchText, searchIndex, type TextMatch, type TextSearchHandle } from "./api";
+import { searchFiles, searchSymbols, searchText, searchIndex, type SymHit, type TextMatch, type TextSearchHandle } from "./api";
 import { fuzzy } from "./fuzzy";
 import { absLoc, currentRoot, openAt, recentPaths } from "./nav";
 import { Hl, KindBadge, RangeHl, dirOf } from "./ui";
@@ -27,6 +27,7 @@ interface Item {
 }
 
 const SECTION_LIMIT_ALL: Record<string, number> = { Classes: 5, Files: 8, Symbols: 6, Actions: 5 };
+const CLASS_KINDS = new Set(["class", "interface", "enum", "type", "module"]);
 
 export function makeSearchPopup(initialTab: Tab, title: string) {
   return function SearchPopup({ onClose }: PopupProps) {
@@ -39,7 +40,7 @@ export function makeSearchPopup(initialTab: Tab, title: string) {
     const list = useRef<HTMLDivElement>(null);
     const seq = useRef(0);
     const textH = useRef<TextSearchHandle | null>(null);
-    const { docs, recent } = useStore(editorStore);
+    const { docs, recent } = useStoreSel(editorStore, (s) => ({ docs: s.docs, recent: s.recent }));
     const root = currentRoot();
 
     useEffect(() => { input.current?.focus(); if (root) searchIndex(root).catch(() => {}); return () => textH.current?.cancel(); }, []); // eslint-disable-line
@@ -55,10 +56,12 @@ export function makeSearchPopup(initialTab: Tab, title: string) {
       }));
     }, [recent, docs, root, go]);
 
+    // enabled actions, resolved once per popup (isEnabled() is not free and the list does not change while typing)
+    const actions = useMemo(() => listActions().filter((a) => !a.isEnabled || a.isEnabled()), []);
     const actionItems = useCallback((query: string, max: number): Item[] => {
-      const all = listActions().filter((a) => !a.isEnabled || a.isEnabled());
+      const all = actions;
       const scored = query
-        ? all.map((a) => ({ a, f: fuzzy(query, a.title) })).filter((x) => x.f).sort((x, y) => y.f!.score - x.f!.score)
+        ? all.flatMap((a) => { const f = fuzzy(query, a.title); return f ? [{ a, f }] : []; }).sort((x, y) => y.f.score - x.f.score)
         : all.map((a) => ({ a, f: null as null | { indices: number[] } })).sort((x, y) => x.a.title.localeCompare(y.a.title));
       return scored.slice(0, max).map(({ a, f }) => {
         const k = keysFor(a.id)[0];
@@ -68,7 +71,11 @@ export function makeSearchPopup(initialTab: Tab, title: string) {
           run: () => go(() => runAction(a.id)),
         };
       });
-    }, [go]);
+    }, [go, actions]);
+
+    // a tab switch starts from a clean slate; while typing, the previous results stay up until the new ones land
+    // (clearing on every keystroke made the list flash empty and feel slower than the backend is)
+    useEffect(() => { setRes({}); setStatus(""); }, [tab]);
 
     // ---- query -> results
     useEffect(() => {
@@ -80,14 +87,12 @@ export function makeSearchPopup(initialTab: Tab, title: string) {
       const query = q.trim();
       const active = (fn: () => void) => { if (seq.current === my) fn(); };
       const set = (section: string, items: Item[]) => active(() => setRes((p) => ({ ...p, [section]: items })));
-      const reset: Record<string, Item[]> = {};
       if (!query) {
-        setRes(reset);
+        setRes({});
         setStatus("");
         if (tab === "Actions" || tab === "All") set("Actions", actionItems("", tab === "All" ? 0 : 60));
         return;
       }
-      setRes(reset);
       const wantFiles = tab === "All" || tab === "Files";
       const wantSyms = tab === "All" || tab === "Symbols";
       const wantClasses = tab === "All" || tab === "Classes";
@@ -95,7 +100,8 @@ export function makeSearchPopup(initialTab: Tab, title: string) {
       const wantText = tab === "Text";
       const lim = (n: number, section: string) => (tab === "All" ? SECTION_LIMIT_ALL[section] ?? n : n);
       if (wantActions) set("Actions", actionItems(query, lim(60, "Actions")));
-      if (!r) return;
+      // sections this tab shows but that the new query cannot fill must not keep the previous query's rows
+      if (!r) { set("Files", []); set("Classes", []); set("Symbols", []); return; }
       const t0 = performance.now();
       if (wantFiles) {
         searchFiles(r, query, tab === "All" ? 30 : 120, recentPaths()).then((fr) => {
@@ -110,23 +116,22 @@ export function makeSearchPopup(initialTab: Tab, title: string) {
         }).catch(() => {});
       }
       if (wantClasses || wantSyms) {
-        const kinds: ("classes" | "all")[] = [];
-        if (wantClasses) kinds.push("classes");
-        if (wantSyms && tab !== "All" ) kinds.push("all");
-        if (tab === "All") kinds.push("all");
-        const timer = setTimeout(() => {
-          for (const kind of kinds) {
-            const section = kind === "classes" ? "Classes" : "Symbols";
-            searchSymbols(r, query, kind, tab === "All" ? 12 : 120).then((sr) => {
-              set(section, sr.hits.slice(0, lim(120, section)).map<Item>((h) => ({
-                key: `${kind}:${h.path}:${h.line}:${h.name}`, section, icon: <KindBadge kind={h.kind} />,
-                label: <Hl text={h.name} indices={h.indices} />, secondary: `${basename(h.path)}:${h.line}`,
-                run: () => go(() => void openAt(absLoc(r, h.path), h.line)),
-              })));
-            }).catch(() => {});
+        const symItem = (section: string) => (h: SymHit): Item => ({
+          key: `${section}:${h.path}:${h.line}:${h.name}`, section, icon: <KindBadge kind={h.kind} />,
+          label: <Hl text={h.name} indices={h.indices} />, secondary: `${basename(h.path)}:${h.line}`,
+          run: () => go(() => void openAt(absLoc(r, h.path), h.line)),
+        });
+        // All: ONE backend scan, split into Classes / other Symbols (two scans used to return the classes twice)
+        const kind = tab === "Classes" ? "classes" : "all";
+        searchSymbols(r, query, kind, tab === "All" ? 40 : 120).then((sr) => {
+          if (tab === "All") {
+            set("Classes", sr.hits.filter((h) => CLASS_KINDS.has(h.kind)).slice(0, lim(120, "Classes")).map(symItem("Classes")));
+            set("Symbols", sr.hits.filter((h) => !CLASS_KINDS.has(h.kind)).slice(0, lim(120, "Symbols")).map(symItem("Symbols")));
+          } else {
+            const section = tab === "Classes" ? "Classes" : "Symbols";
+            set(section, sr.hits.map(symItem(section)));
           }
-        }, 15);
-        return () => clearTimeout(timer);
+        }).catch(() => {});
       }
       if (wantText) {
         const acc: TextMatch[] = [];
@@ -203,7 +208,7 @@ export function makeSearchPopup(initialTab: Tab, title: string) {
             const head = it.section !== lastSection && (sectionNames.size > 1 || !q.trim()) ? it.section : null;
             lastSection = it.section;
             return (
-              <div key={it.key + i}>
+              <div key={it.key}>
                 {head && <div className="popup-section">{head}</div>}
                 <div className={"popup-row se-row" + (i === sel ? " selected" : "")} onMouseMove={() => i !== sel && setSel(i)} onClick={it.run}>
                   <span className="se-icon">{it.icon}</span>

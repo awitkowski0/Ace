@@ -120,7 +120,19 @@ pub fn extract(lang: &str, text: &str) -> Vec<Sym> {
     out
 }
 
+/// Build the symbol cache ahead of the first symbol query (Search Everywhere warms it when it opens).
+pub fn warm(ix: &Index) {
+    if ix.local {
+        ensure_local(ix);
+    } else {
+        let _ = ensure_remote(ix);
+    }
+}
+
 fn ensure_local(ix: &Index) {
+    // one builder at a time: a query that arrives while the warm-up is reading files waits for it instead of
+    // seeing `full == true` with a half-filled map
+    let _building = ix.sym_build.lock().unwrap();
     let files: Vec<String> = {
         let f = ix.files.read().unwrap();
         let mut s = ix.sym.lock().unwrap();
@@ -207,30 +219,59 @@ pub fn query(ix: &Index, q: &str, classes_only: bool, limit: usize) -> Result<(V
         return Ok((vec![], 0.0));
     }
     let q = q.trim();
-    let mut scored: Vec<(i32, String, Sym)> = Vec::new();
-    {
+    // Snapshot the per-file lists (Arc clones) and release the lock: scoring runs without blocking the watcher/indexer.
+    let files: Vec<(Arc<str>, Arc<Vec<Sym>>)> = {
         let s: std::sync::MutexGuard<SymState> = ix.sym.lock().unwrap();
-        for (rel, syms) in s.map.iter() {
-            for sym in syms.iter() {
-                if classes_only && !CLASS_KINDS.contains(&sym.kind) {
-                    continue;
-                }
-                if let Some(mm) = super::fuzzy::anchored_str(q, &sym.name) {
-                    let sc = mm.score + if matches!(sym.kind, "class" | "interface" | "enum") { 30 } else { 0 };
-                    scored.push((sc, rel.clone(), sym.clone()));
-                }
-            }
-        }
+        s.map.iter().map(|(rel, syms)| (Arc::<str>::from(rel.as_str()), syms.clone())).collect()
+    };
+    // Score in parallel; a hit is (score, file idx, sym idx) so nothing is cloned until the final top-k.
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+    let chunk = (files.len() / threads).max(256);
+    let mut scored: Vec<(i32, u32, u32)> = std::thread::scope(|s| {
+        let hs: Vec<_> = files
+            .chunks(chunk)
+            .enumerate()
+            .map(|(ci, part)| {
+                s.spawn(move || {
+                    let mut out = Vec::new();
+                    for (fj, (_, syms)) in part.iter().enumerate() {
+                        for (si, sym) in syms.iter().enumerate() {
+                            if classes_only && !CLASS_KINDS.contains(&sym.kind) {
+                                continue;
+                            }
+                            if let Some(mm) = super::fuzzy::anchored_str(q, &sym.name) {
+                                let sc = mm.score + if matches!(sym.kind, "class" | "interface" | "enum") { 30 } else { 0 };
+                                out.push((sc, (ci * chunk + fj) as u32, si as u32));
+                            }
+                        }
+                    }
+                    out
+                })
+            })
+            .collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    let sym_of = |f: u32, i: u32| &files[f as usize].1[i as usize];
+    let cmp = |a: &(i32, u32, u32), b: &(i32, u32, u32)| {
+        let (sa, sb) = (sym_of(a.1, a.2), sym_of(b.1, b.2));
+        b.0.cmp(&a.0)
+            .then(sa.name.len().cmp(&sb.name.len()))
+            .then(files[a.1 as usize].0.cmp(&files[b.1 as usize].0))
+            .then(sa.line.cmp(&sb.line))
+    };
+    if limit > 0 && limit < scored.len() {
+        scored.select_nth_unstable_by(limit - 1, cmp);
+        scored.truncate(limit);
     }
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.name.len().cmp(&b.2.name.len())).then(a.1.cmp(&b.1)).then(a.2.line.cmp(&b.2.line)));
-    scored.truncate(limit);
+    scored.sort_by(cmp);
     let hits = scored
         .into_iter()
-        .map(|(score, rel, sym)| {
+        .map(|(score, f, i)| {
+            let (rel, sym) = (&files[f as usize].0, sym_of(f, i));
             let mut indices = super::fuzzy::anchored_str(q, &sym.name).map(|m| m.indices).unwrap_or_default();
             indices.sort_unstable();
             indices.dedup();
-            SymHit { path: format!("{}/{}", ix.root, rel), rel, name: sym.name, kind: sym.kind, line: sym.line, indices, score: score.max(0) as u32 }
+            SymHit { path: format!("{}/{}", ix.root, rel), rel: rel.to_string(), name: sym.name.clone(), kind: sym.kind, line: sym.line, indices, score: score.max(0) as u32 }
         })
         .collect();
     Ok((hits, t0.elapsed().as_secs_f64() * 1000.0))
